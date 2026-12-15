@@ -129,6 +129,7 @@ private:
 
     std::atomic<int> soundType{0};
     std::atomic<bool> qualityMax{true}, dark{false}, cancelFlag{false}, useOriginal{true}, useAi{false};   // por defecto se usa el sonido REAL de la cancion (el sintetico suena a otra bateria)   // la IA es opcional (descarga 316 MB y es lenta en CPU)
+    std::map<int, gravity::AudioBuf> bleedCache[4];      // golpe limpiado por la etapa 2 (vacio = no se pudo)
     std::map<int, gravity::AudioBuf> synthCache[4];      // por sonido y candidato (hilo de trabajo)
     std::map<int, std::pair<bool, gravity::SongMidi>> midiCache[4];   // MIDI de toda la cancion por sonido y candidato (hilo de trabajo)
     const gravity::SongMidi* midiFor(int type, int idx);   // calcula o recupera (hilo de trabajo)

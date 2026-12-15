@@ -78,11 +78,58 @@ static void transientBoost(std::vector<float>& x, float amount, int sr) {
     }
 }
 
+// Cola: se busca el punto donde el golpe termino de decaer. Si despues de ese minimo la energia vuelve a subir (otra nota, un plato,
+// la reverberacion de otro instrumento) se corta ahi; tambien se corta donde la cola cae 70 dB bajo el pico. Devuelve la longitud util.
+static size_t tailLength(const AudioBuf& a) {
+    const size_t n = a.size();
+    const size_t W = std::max<size_t>(32, (size_t)(0.005 * a.sr));
+    if (n < 8 * W) return n;
+    std::vector<float> env;
+    for (size_t i = 0; i + W <= n; i += W) {
+        double e = 0;
+        for (size_t k = 0; k < W; ++k) { const float v = 0.5f * (a.l[i + k] + a.r[i + k]); e += (double)v * v; }
+        env.push_back((float)(10.0 * std::log10(e / (double)W + 1e-14)));
+    }
+    size_t ip = 0;
+    for (size_t k = 0; k < env.size(); ++k) if (env[k] > env[ip]) ip = k;
+    const float pk = env[ip];
+    float runMin = 1e9f;
+    size_t minAt = ip, cut = env.size();
+    for (size_t k = ip + 1; k < env.size(); ++k) {
+        if (env[k] < runMin) { runMin = env[k]; minAt = k; }
+        const float rel = runMin - pk;                  // profundidad alcanzada, en dB bajo el pico
+        if (rel < -25.f && env[k] > runMin + 8.f) { cut = minAt; break; }   // volvio a subir: es otro sonido
+        if (env[k] - pk < -70.f) { cut = k; break; }    // silencio digital: fin natural
+    }
+    const size_t len = std::min(n, (cut + 1) * W);
+    return std::max<size_t>(len, std::min(n, (size_t)(0.03 * a.sr)));
+}
+
 AudioBuf renderShot(const AudioBuf& base, const ShotParams& p) {
     AudioBuf o = base;
-    const size_t n = o.size();
+    size_t n = o.size();
     if (!n) return o;
     if (o.r.size() != n) o.r = o.l;
+    // validacion de buffers: muestras NaN/Inf a cero y sin componente continua
+    for (auto* ch : {&o.l, &o.r}) {
+        double mean = 0;
+        for (auto& v : *ch) { if (!std::isfinite(v)) v = 0.f; mean += v; }
+        mean /= (double)n;
+        for (auto& v : *ch) v = (float)(v - mean);
+    }
+    if (p.tailClean) {
+        size_t len = tailLength(o);
+        if (len < n) {   // el final tambien cae en un cruce por cero (hasta 2 ms antes)
+            const size_t back = std::min<size_t>(len, (size_t)(0.002 * o.sr));
+            for (size_t k = 0; k < back; ++k) {
+                const size_t j = len - 1 - k;
+                const float a0 = 0.5f * (o.l[j] + o.r[j]), a1 = 0.5f * (o.l[j + 1 < n ? j + 1 : j] + o.r[j + 1 < n ? j + 1 : j]);
+                if ((a0 <= 0.f && a1 >= 0.f) || (a0 >= 0.f && a1 <= 0.f)) { len = j + 1; break; }
+            }
+            o.l.resize(len); o.r.resize(len);
+        }
+        n = o.size();
+    }
 
     if (p.clean > 0.001f) {
         spectralGate(o.l, p.clean);

@@ -216,6 +216,7 @@ void GravityProcessor::doLoad(const juce::File& f) {
         view.aiAvailable = AiDrums::runtimeAvailable();
     }
     for (auto& m : synthCache) m.clear();
+    for (auto& m : bleedCache) m.clear();
     for (auto& m : midiCache) m.clear();
     fullIn.reset(); drumsFull.reset(); drumsSong.reset();
     juce::AudioFormatManager fm;
@@ -361,6 +362,7 @@ void GravityProcessor::doClone() {
         view.aiUsed = aiOk;
     }
     for (auto& m : synthCache) m.clear();
+    for (auto& m : bleedCache) m.clear();
     for (auto& m : midiCache) m.clear();
     if (!useAi.load()) fullIn.reset();   // memoria: la cancion completa solo se conserva si la IA puede volver a usarse
     int hits[4] = {0, 0, 0, 0};
@@ -442,6 +444,22 @@ void GravityProcessor::doRender() {
     }
     // se reconstruye limpio (sin melodia ni ruido de fondo) salvo que se pida el original
     AudioBuf base = c.shot;
+    juce::String bleedNote;
+    {   // etapa 2 (opcional): limpieza neuronal del golpe. Si no hay modelo se avisa, no se finge
+        if (AiDrums::deBleedAvailable()) {
+            auto bit = bleedCache[type].find(candIndex);
+            if (bit == bleedCache[type].end()) {
+                AudioBuf cl = c.shot;
+                juce::String e2;
+                const bool ok = AiDrums::deBleed(cl, e2);
+                if (!ok) bleedNote = juce::String::fromUTF8("Limpieza neuronal falló (") + e2 + juce::String::fromUTF8("). ");
+                bit = bleedCache[type].emplace(candIndex, ok ? std::move(cl) : AudioBuf()).first;
+            }
+            if (!bit->second.empty()) base = bit->second;
+        } else {
+            bleedNote = juce::String::fromUTF8("Sin modelo de limpieza neuronal (gravity_debleed.onnx): no se aplicó. ");
+        }
+    }
     bool synthOk = false;
     if (p.synth > 0.001f) {   // SYNTH MIX: mezcla del golpe real con su version sintetica
         auto it = synthCache[type].find(candIndex);
@@ -508,7 +526,7 @@ void GravityProcessor::doRender() {
         view.timeSec = c.timeSec;
         view.synthApplied = synthOk;
         view.shotMs = 1000.0 * (double)out.size() / out.sr;
-        view.message = aiMsg;
+        view.message = aiMsg + bleedNote;
         if (haveMidi) view.message = view.message + juce::String::fromUTF8("MIDI de la canción: ") + juce::String(sm.hits) + juce::String::fromUTF8(" golpes en ") + juce::String(sm.bars) + " compases";
         view.status = Status::Done;
         view.progress = 0.f;

@@ -132,6 +132,7 @@ struct ShotParams {
     bool normalize = true;   // pico a normDb
     float normDb = -0.5f;    // nivel de normalizacion por pico (dBFS)
     float fadeCurve = 0.5f;  // 0 = lineal, 0.5 = seno (por defecto), 1 = muy curvo (exponencial)
+    bool tailClean = true;   // recorta restos (melodias, platos, ambiente) que aparecen despues de que el golpe decae
     bool zeroCross = true;   // el inicio se ajusta al cruce por cero mas cercano (sin clic)
 };
 

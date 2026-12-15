@@ -78,3 +78,7 @@ Revisa la licencia de cada peso antes de distribuirlo.
 - **IA (opcional): separador de bateria HT-Demucs en formato ONNX** (licencia MIT). El CMake descarga ONNX Runtime al configurar (si falla, el plugin se compila sin IA y usa el metodo clasico). El modelo (~316 MB) se descarga una sola vez a `%APPDATA%\Gravity\models` la primera vez que se pulsa EXTRAER DRUMS con la IA activada; tambien se puede dejar `htdemucs_ft_drums.onnx` junto al plugin. Si la IA falla, se usa el metodo clasico y el pie de la ventana lo avisa. Boton `IA: ACTIVADA/APAGADA` en el pie.
 - Con IA, el analisis de la cancion completa tarda mas (el modelo corre en CPU, por segmentos de 7.8 s con solape del 25 %).
 - Archivos nuevos: `src/AiDrums.h/.cpp`. El motor gana `makeDrumsSong`, `writeMidiMulti` y `Song::drumsOnly`.
+
+## Fase 10 — acabado del motor
+- `renderShot`: elimina NaN/Inf y la componente continua, recorta la cola (si despues del decaimiento la energia vuelve a subir, se corta ahi, o a -70 dB), cierra en un cruce por cero, inicio sin clic (cruce por cero o fade de 1.5 ms), fades con curvatura (`fadeCurve`) y normalizacion por pico (`normDb`).
+- Etapa 2 opcional (`AiDrums::deBleed`): si existe `gravity_debleed.onnx` (junto al plugin, en `%APPDATA%\Gravity\models` o `%ProgramData%\Gravity\Models`) con el contrato descrito en `AiDrums.h` (entrada `mag` / salida `mask`, STFT 4096/1024), se aplica a cada golpe. Si no existe, el pie de la ventana lo avisa: no se finge limpieza.
