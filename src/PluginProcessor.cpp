@@ -509,6 +509,7 @@ void GravityProcessor::doRender() {
     ShotParams sp;
     sp.clean = p.clean; sp.pan = p.pan; sp.attack = p.attack; sp.fadeIn = p.fadeIn; sp.fadeOut = p.fadeOut;
     sp.eq = e;
+    sp.soundType = type;
     AudioBuf out = renderShot(base, sp);
     auto pb = std::make_shared<PlayBuf>();
     pb->l = out.l; pb->r = out.r; pb->sr = out.sr;

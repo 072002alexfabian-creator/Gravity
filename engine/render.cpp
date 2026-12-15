@@ -117,6 +117,34 @@ static void enforceDecay(AudioBuf& a, float dbPerMs) {
     }
 }
 
+// Limpieza espectral propia de cada sonido: quita la banda donde ese sonido no tiene energia y suele colarse el resto de la cancion.
+static void soundFilter(AudioBuf& a, int type) {
+    if (type < 0 || type > 3 || a.empty()) return;
+    auto zp = [&](std::vector<float>& x, int kind, double f) {
+        const auto bq = dsp::Biquad::design(kind, a.sr, f, 0.0, 0.7071);
+        dsp::filterZeroPhase(x, bq);
+        dsp::filterZeroPhase(x, bq);   // 4o orden
+    };
+    for (auto* ch : {&a.l, &a.r}) {
+        if (type == 0) {   // kick: el cuerpo es grave; pasado el clic inicial (6-30 ms) se filtra todo lo que pase de ~500 Hz
+            std::vector<float> lp = *ch;
+            zp(lp, dsp::Biquad::LowPass, 500.0);
+            const size_t t0 = (size_t)(0.006 * a.sr), t1 = std::max(t0 + 1, (size_t)(0.030 * a.sr));
+            for (size_t i = 0; i < ch->size(); ++i) {
+                const float w = i <= t0 ? 1.f : (i >= t1 ? 0.f : 1.f - (float)(i - t0) / (float)(t1 - t0));
+                (*ch)[i] = w * (*ch)[i] + (1.f - w) * lp[i];
+            }
+            zp(*ch, dsp::Biquad::HighPass, 25.0);
+        } else if (type == 1) {
+            zp(*ch, dsp::Biquad::HighPass, 90.0);
+        } else if (type == 2) {
+            zp(*ch, dsp::Biquad::HighPass, 450.0);
+        } else {
+            zp(*ch, dsp::Biquad::HighPass, 3000.0);
+        }
+    }
+}
+
 static size_t tailLength(const AudioBuf& a) {
     const size_t n = a.size();
     const size_t W = std::max<size_t>(32, (size_t)(0.005 * a.sr));
@@ -154,6 +182,7 @@ AudioBuf renderShot(const AudioBuf& base, const ShotParams& p) {
         mean /= (double)n;
         for (auto& v : *ch) v = (float)(v - mean);
     }
+    soundFilter(o, p.soundType);
     if (p.tailClean) {
         enforceDecay(o, p.maxDecayDbPerMs);
         size_t len = tailLength(o);

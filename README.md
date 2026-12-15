@@ -91,3 +91,6 @@ Cada vez que se exporta un golpe, el plugin agrega al archivo `Documentos\Gravit
 
 ## Fase 13
 La IA (separacion de la bateria) queda activada por defecto. Si `onnxruntime.dll` no esta junto al plugin, el aviso lo dice explicitamente y se usa el metodo clasico.
+
+## Fase 14 — filtrado propio por sonido
+`renderShot` aplica `soundFilter` segun `ShotParams::soundType`: kick = pasa-bajos 500 Hz tras el clic inicial (6-30 ms) y pasa-altos 25 Hz; snare = pasa-altos 90 Hz; clap = pasa-altos 450 Hz; hi-hat = pasa-altos 3 kHz (todos de fase cero, 4o orden).

@@ -143,6 +143,7 @@ struct ShotParams {
     float normDb = -0.5f;    // nivel de normalizacion por pico (dBFS)
     float fadeCurve = 0.5f;  // 0 = lineal, 0.5 = seno (por defecto), 1 = muy curvo (exponencial)
     bool tailClean = true;
+    int soundType = -1;              // 0 kick, 1 snare, 2 clap, 3 hi-hat: aplica el filtrado propio de cada sonido (-1 = ninguno)
     float maxDecayDbPerMs = 0.15f;   // el golpe no puede decaer mas lento que esto (0.15 dB/ms = -60 dB en 400 ms)   // recorta restos (melodias, platos, ambiente) que aparecen despues de que el golpe decae
     bool zeroCross = true;   // el inicio se ajusta al cruce por cero mas cercano (sin clic)
 };
