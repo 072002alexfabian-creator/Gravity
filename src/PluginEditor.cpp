@@ -632,7 +632,7 @@ bool GravityEditor::isInterestedInFileDrag(const juce::StringArray& files) {
     }
     return false;
 }
-void GravityEditor::fileDropped(const juce::StringArray& files, int, int) {
+void GravityEditor::filesDropped(const juce::StringArray& files, int, int) {
     for (auto& f : files)
         if (isInterestedInFileDrag(juce::StringArray(f))) { proc.loadSong(juce::File(f)); return; }
 }
