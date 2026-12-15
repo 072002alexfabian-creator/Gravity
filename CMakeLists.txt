@@ -1,105 +1,30 @@
 cmake_minimum_required(VERSION 3.22)
-project(Gravity VERSION 0.1.0 LANGUAGES C CXX)
+project(BobBass VERSION 1.0.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(JUCE_DIR_PATH "${CMAKE_CURRENT_SOURCE_DIR}/JUCE" CACHE PATH "Carpeta de JUCE")
+add_subdirectory(${JUCE_DIR_PATH} juce)
 
-option(GRAVITY_BUILD_PLUGIN "Compilar el plugin VST3 (necesita JUCE)" ON)
-option(GRAVITY_BUILD_TESTS  "Compilar el test del motor" ON)
+juce_add_plugin(BobBass
+    PRODUCT_NAME "New Bass"
+    COMPANY_NAME "Bob Audio"
+    PLUGIN_MANUFACTURER_CODE Boba
+    PLUGIN_CODE Bbs1
+    FORMATS VST3
+    IS_SYNTH TRUE
+    NEEDS_MIDI_INPUT TRUE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE   # para escribir nombres y numeros en el DAW
+    VST3_CATEGORIES Instrument Synth)
 
-# ---- motor (C++ puro, sin JUCE) ----------------------------------------
-add_library(gravity_engine STATIC
-    engine/analysis.cpp engine/separate.cpp engine/extract.cpp engine/render.cpp engine/synth.cpp)
-target_include_directories(gravity_engine PUBLIC engine)
-if(MSVC)
-    target_compile_options(gravity_engine PRIVATE /O2 /fp:precise /W3 /utf-8)
-else()
-    target_compile_options(gravity_engine PRIVATE -O2 -Wall -Wextra)
-endif()
+target_sources(BobBass PRIVATE src/Plugin.cpp)
+juce_add_binary_data(BobFonts SOURCES fonts/D-DINCondensed-Bold.ttf)
+set_target_properties(BobFonts PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
+target_compile_definitions(BobBass PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_MODAL_LOOPS_PERMITTED=$<BOOL:${BOB_TESTS}>)
+target_link_libraries(BobBass PRIVATE BobFonts juce::juce_audio_utils
+    PUBLIC juce::juce_recommended_config_flags)
 
-if(GRAVITY_BUILD_TESTS)
-    add_executable(gravity_engine_test tests/engine_test.cpp)
-    target_link_libraries(gravity_engine_test PRIVATE gravity_engine)
-endif()
-
-# ---- plugin -------------------------------------------------------------
-if(GRAVITY_BUILD_PLUGIN)
-    include(FetchContent)
-    set(GRAVITY_JUCE_TAG "8.0.8" CACHE STRING "Version (tag) de JUCE")
-    FetchContent_Declare(juce
-        GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-        GIT_TAG ${GRAVITY_JUCE_TAG}
-        GIT_SHALLOW TRUE)
-    FetchContent_MakeAvailable(juce)
-
-    juce_add_plugin(Gravity
-        COMPANY_NAME "Gravity"
-        PLUGIN_MANUFACTURER_CODE Grvt
-        PLUGIN_CODE Grv1
-        FORMATS VST3 Standalone
-        PRODUCT_NAME "Gravity"
-        IS_SYNTH TRUE
-        NEEDS_MIDI_INPUT TRUE
-        NEEDS_MIDI_OUTPUT FALSE
-        VST3_CATEGORIES Instrument Synth
-        COPY_PLUGIN_AFTER_BUILD FALSE)
-
-    target_sources(Gravity PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/AiDrums.cpp)
-
-    # Fuentes graffiti opcionales: assets/fonts/TitanOne.ttf y LilitaOne.ttf
-    set(_fonts ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/TitanOne.ttf ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/LilitaOne.ttf)
-    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/TitanOne.ttf AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/LilitaOne.ttf)
-        juce_add_binary_data(GravityFonts SOURCES ${_fonts})
-        target_link_libraries(Gravity PRIVATE GravityFonts)
-        target_compile_definitions(Gravity PRIVATE GRAVITY_HAS_FONTS=1)
-    else()
-        message(STATUS "Gravity: sin fuentes en assets/fonts, se usara una tipografia del sistema")
-        target_compile_definitions(Gravity PRIVATE GRAVITY_HAS_FONTS=0)
-    endif()
-
-    # ---- IA opcional: ONNX Runtime (se descarga al configurar; si falla, se compila sin IA) ----
-    set(GRAVITY_ORT_VER "1.20.1" CACHE STRING "Version de ONNX Runtime")
-    set(_ort_root ${CMAKE_BINARY_DIR}/ort/onnxruntime-win-x64-${GRAVITY_ORT_VER})
-    if(WIN32 AND NOT EXISTS ${_ort_root}/include/onnxruntime_c_api.h)
-        set(_ort_zip ${CMAKE_BINARY_DIR}/ort.zip)
-        file(DOWNLOAD
-            https://github.com/microsoft/onnxruntime/releases/download/v${GRAVITY_ORT_VER}/onnxruntime-win-x64-${GRAVITY_ORT_VER}.zip
-            ${_ort_zip} STATUS _ort_st TIMEOUT 180 TLS_VERIFY ON)
-        list(GET _ort_st 0 _ort_code)
-        if(_ort_code EQUAL 0)
-            file(ARCHIVE_EXTRACT INPUT ${_ort_zip} DESTINATION ${CMAKE_BINARY_DIR}/ort)
-        else()
-            message(WARNING "Gravity: no se pudo descargar ONNX Runtime (${_ort_st}); se compila sin IA")
-        endif()
-    endif()
-    if(WIN32 AND EXISTS ${_ort_root}/include/onnxruntime_c_api.h AND EXISTS ${_ort_root}/lib/onnxruntime.dll)
-        message(STATUS "Gravity: IA activada (ONNX Runtime ${GRAVITY_ORT_VER})")
-        target_include_directories(Gravity PRIVATE ${_ort_root}/include)
-        target_compile_definitions(Gravity PRIVATE GRAVITY_HAS_AI=1)
-        add_custom_command(TARGET Gravity_VST3 POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_ort_root}/lib/onnxruntime.dll $<TARGET_FILE_DIR:Gravity_VST3>)
-        if(EXISTS ${_ort_root}/lib/onnxruntime_providers_shared.dll)
-            add_custom_command(TARGET Gravity_VST3 POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_ort_root}/lib/onnxruntime_providers_shared.dll $<TARGET_FILE_DIR:Gravity_VST3>)
-        endif()
-    else()
-        target_compile_definitions(Gravity PRIVATE GRAVITY_HAS_AI=0)
-    endif()
-
-    target_compile_definitions(Gravity PUBLIC
-        JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
-        JUCE_VST3_CAN_REPLACE_VST2=0
-        JUCE_DISPLAY_SPLASH_SCREEN=0
-        JUCE_USE_MP3AUDIOFORMAT=1)
-    target_link_libraries(Gravity PRIVATE
-        gravity_engine
-        juce::juce_audio_utils
-        juce::juce_audio_formats
-        juce::juce_audio_processors
-        juce::juce_gui_basics
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_warning_flags)
-    if(MSVC)
-        target_compile_options(Gravity PRIVATE /utf-8)
-    endif()
+option(BOB_TESTS "Compilar la prueba" OFF)
+if(BOB_TESTS)
+    add_executable(bobtest tests/test.cpp)
+    target_link_libraries(bobtest PRIVATE BobBass juce::juce_audio_utils)
 endif()
