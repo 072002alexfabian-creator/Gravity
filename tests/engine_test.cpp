@@ -171,6 +171,15 @@ int main(int argc, char** argv) {
     AudioBuf song;
     song.sr = SR; song.l = L; song.r = R;
 
+    if (getenv("MP3")) {   // calidad baja real: pasa la cancion por un mp3 de 96 kbps
+        if (system("mkdir -p /tmp/gravity_test") != 0) return 2;
+        writeWav24("/tmp/gravity_test/fix.wav", song);
+        if (system("ffmpeg -y -loglevel error -i /tmp/gravity_test/fix.wav -b:a 96k /tmp/gravity_test/fix.mp3 && ffmpeg -y -loglevel error -i /tmp/gravity_test/fix.mp3 -ar 44100 -c:a pcm_s16le /tmp/gravity_test/fix_dec.wav") != 0) return 2;
+        AudioBuf dec;
+        if (!readWav("/tmp/gravity_test/fix_dec.wav", dec)) return 2;
+        song = dec;
+        std::printf("** version mp3 96 kbps **\n");
+    }
     const auto t0 = std::chrono::steady_clock::now();
     Song S;
     std::string err;
@@ -192,6 +201,7 @@ int main(int argc, char** argv) {
                     {"CLAP", SoundType::Clap, &clap, two(cSteps)}, {"HIHAT", SoundType::HiHat, &hat, two(hSteps)},
                     {"BAJO", SoundType::Bass, &bassTruth, two({3, 6, 8, 11, 14})}};
     if (system("mkdir -p /tmp/gravity_test") != 0) return 2;
+    for (auto& c : cases) { AudioBuf tb; tb.sr = SR; tb.l = *c.truth; tb.r = *c.truth; writeWav24(std::string("/tmp/gravity_test/TRUTH_") + c.name + ".wav", tb); }
     int fails = 0;
     for (auto& c : cases) {
         const auto t1 = std::chrono::steady_clock::now();
@@ -242,10 +252,12 @@ int main(int argc, char** argv) {
                         c.t == SoundType::Bass ? (" | raiz " + noteName(r.rootMidi)).c_str() : "", r.message.empty() ? "" : (" | " + r.message).c_str());
             if (corr >= 0.8 && bestJ >= 0.8 && bestRank < 0) bestRank = (int)k + 1;
             writeWav24(std::string("/tmp/gravity_test/") + c.name + "_c" + std::to_string(k + 1) + ".wav", r.shot);
-            if (c.t == SoundType::Kick) {
+            {
                 AudioBuf syn;
                 const auto ts = std::chrono::steady_clock::now();
-                const bool ok = resynthKick(r.shot, syn);
+                const bool ok = c.t == SoundType::Kick ? resynthKick(r.shot, syn)
+                              : c.t == SoundType::Bass ? resynthBass(r.shot, 440.0 * std::pow(2.0, (r.rootMidi - 69) / 12.0), syn)
+                                                       : resynthNoise(r.shot, syn, c.t);
                 const double dts = std::chrono::duration<double>(std::chrono::steady_clock::now() - ts).count();
                 std::printf("      resintesis: %s (%.2fs, %.0f ms)\n", ok ? "ok" : "rechazada", dts, 1000.0 * syn.size() / SR);
                 if (ok) writeWav24(std::string("/tmp/gravity_test/") + c.name + "_c" + std::to_string(k + 1) + "_syn.wav", syn);

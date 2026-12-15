@@ -334,7 +334,7 @@ void GravityEditor::paintShot(juce::Graphics& g, const Skin& s, const GravityPro
         g.fillPath(l);
         g.fillPath(r);
     }
-    if (proc.getType() == (int)SoundType::Kick && v.hasShot)
+    if (v.hasShot)
         pill(g, rClean(), v.synthApplied ? juce::Colour(0xFFCCFF00) : s.chipBg, juce::Colour(0xFF0A0A0A), 2.f,
              proc.getUseOriginal() ? "ORIG" : "LIMPIO", 9.f, v.synthApplied ? juce::Colour(0xFF0A0A0A) : s.chipFg);
 
@@ -727,7 +727,7 @@ void GravityEditor::mouseDown(const juce::MouseEvent& e) {
     // tarjeta del one-shot
     if (rPlay().contains(p)) { proc.triggerPreview(!v.playing); return; }
     if (v.candCount > 1 && rCand().contains(p)) { proc.selectCandidate(v.candIdx + (p.x < rCand().getCentreX() ? -1 : 1)); return; }
-    if (proc.getType() == (int)SoundType::Kick && v.hasShot && rClean().contains(p)) { proc.setUseOriginal(!proc.getUseOriginal()); repaint(); return; }
+    if (v.hasShot && rClean().contains(p)) { proc.setUseOriginal(!proc.getUseOriginal()); repaint(); return; }
     if (rEqArrow().contains(p)) { eqOpen = true; repaint(); return; }
     for (int i = 0; i < 3; ++i) {
         if (!knobText(i).isEmpty() && rKnobValue(i).contains(p)) { startEdit(i); return; }

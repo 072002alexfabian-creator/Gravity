@@ -291,16 +291,21 @@ void GravityProcessor::doRender() {
         p = params;
         e = eq;
     }
-    // bombo: se reconstruye limpio (sin melodia ni ruido de fondo) salvo que se pida el original
+    // se reconstruye limpio (sin melodia ni ruido de fondo) salvo que se pida el original
     AudioBuf base = c.shot;
     bool synthOk = false;
-    if (soundType.load() == (int)SoundType::Kick && !useOriginal) {
+    if (!useOriginal) {
         int idx;
         { const juce::ScopedLock sl(lock); idx = view.candIdx; }
         auto it = synthCache.find(idx);
         if (it == synthCache.end()) {
             AudioBuf s2;
-            it = synthCache.emplace(idx, resynthKick(c.shot, s2) ? std::move(s2) : AudioBuf()).first;
+            const auto st = (gravity::SoundType)soundType.load();
+            bool ok = false;
+            if (st == gravity::SoundType::Kick) ok = gravity::resynthKick(c.shot, s2);
+            else if (st == gravity::SoundType::Bass) ok = c.rootMidi > 0 && gravity::resynthBass(c.shot, 440.0 * std::pow(2.0, (c.rootMidi - 69) / 12.0), s2);
+            else ok = gravity::resynthNoise(c.shot, s2, st);
+            it = synthCache.emplace(idx, ok ? std::move(s2) : AudioBuf()).first;
         }
         if (!it->second.empty()) { base = it->second; synthOk = true; }
     }

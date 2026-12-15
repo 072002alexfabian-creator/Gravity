@@ -283,7 +283,65 @@ static std::vector<float> lpcSubtract(const std::vector<float>& ch, const std::v
     return out;
 }
 
-AudioBuf stackMembers(const AudioBuf& src, const std::vector<Member>& mem, long L, const AudioBuf* histSrc = nullptr) {
+// Sustraccion por "bucle donante": en la musica hecha en un DAW el fondo (acordes, melodia, bajo, cajas de otro
+// instrumento) se repite igual cada compas. Se busca otro compas en el que NO suene este golpe, se alinea al
+// muestreo con la ventana previa al golpe y se resta: queda practicamente solo el golpe.
+static bool donorSubtract(const AudioBuf& src, long start, long L, double barLen, std::vector<float>& outL, std::vector<float>& outR) {
+    const int sr = src.sr;
+    const long N = (long)src.size();
+    const long W = (long)(0.08 * sr);                 // ventana previa (solo fondo)
+    if (barLen < 0.5 * sr || start - W < 0 || start + L > N) return false;
+    std::vector<float> ref((size_t)(W + L));
+    for (long i = 0; i < W + L; ++i) ref[(size_t)i] = 0.5f * (src.l[(size_t)(start - W + i)] + src.r[(size_t)(start - W + i)]);
+    double refPre = 0;
+    for (long i = 0; i < W; ++i) refPre += (double)ref[(size_t)i] * ref[(size_t)i];
+    double refHit = 0;
+    const long H30 = (long)(0.03 * sr);
+    for (long i = W; i < W + H30 && i < W + L; ++i) refHit += (double)ref[(size_t)i] * ref[(size_t)i];
+    struct Cand { double score; long pos; double g; };
+    std::vector<Cand> cands;
+    const long maxLag = std::max<long>(16, (long)(0.0006 * sr));   // 0.6 ms de tolerancia por error de tempo
+    for (int k = -8; k <= 8; ++k) {
+        if (k == 0) continue;
+        const double nominal = (double)start + k * barLen;
+        double bestC = -2, bestG = 0;
+        long bestPos = -1;
+        const long lagSpan = maxLag * std::max(1, std::abs(k)) ;
+        for (long lag = -std::min<long>(lagSpan, (long)(0.004 * sr)); lag <= std::min<long>(lagSpan, (long)(0.004 * sr)); ++lag) {
+            const long ds = (long)std::llround(nominal) + lag;
+            if (ds - W < 0 || ds + L > N) continue;
+            double ab = 0, bb = 0;
+            for (long i = 0; i < W; i += 2) {
+                const float d = 0.5f * (src.l[(size_t)(ds - W + i)] + src.r[(size_t)(ds - W + i)]);
+                ab += (double)ref[(size_t)i] * d; bb += (double)d * d;
+            }
+            const double c = ab / (std::sqrt(refPre * bb * 0.5) + 1e-12);
+            if (c > bestC) { bestC = c; bestPos = ds; bestG = ab / (bb + 1e-12); }
+        }
+        if (bestPos < 0 || bestC < 0.85) continue;
+        // el donante no puede contener este mismo golpe: poca energia nueva en los primeros 30 ms
+        double dh = 0;
+        for (long i = 0; i < H30 && i < L; ++i) {
+            const float d = 0.5f * (src.l[(size_t)(bestPos + i)] + src.r[(size_t)(bestPos + i)]);
+            dh += (double)d * d * bestG * bestG;
+        }
+        if (dh > 0.25 * refHit) continue;
+        cands.push_back({bestC, bestPos, bestG});
+    }
+    if (cands.empty()) return false;
+    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.score > b.score; });
+    const size_t use = std::min<size_t>(cands.size(), 3);   // promediar donantes reduce su propio ruido (mp3)
+    outL.assign((size_t)L, 0.f); outR.assign((size_t)L, 0.f);
+    for (long i = 0; i < L; ++i) {
+        double dl = 0, dr = 0;
+        for (size_t c = 0; c < use; ++c) { dl += cands[c].g * src.l[(size_t)(cands[c].pos + i)]; dr += cands[c].g * src.r[(size_t)(cands[c].pos + i)]; }
+        outL[(size_t)i] = src.l[(size_t)(start + i)] - (float)(dl / use);
+        outR[(size_t)i] = src.r[(size_t)(start + i)] - (float)(dr / use);
+    }
+    return true;
+}
+
+AudioBuf stackMembers(const AudioBuf& src, const std::vector<Member>& mem, long L, const AudioBuf* histSrc = nullptr, double barLen = 0) {
     const bool lpc = histSrc != nullptr;
     AudioBuf out;
     out.sr = src.sr;
@@ -291,8 +349,11 @@ AudioBuf stackMembers(const AudioBuf& src, const std::vector<Member>& mem, long 
     std::vector<std::vector<float>> cl, cr;
     if (lpc) {
         for (const auto& m : mem) {
-            cl.push_back(lpcSubtract(src.l, histSrc->l, m.start, std::min(L, std::max(0L, m.avail)), src.sr));
-            cr.push_back(lpcSubtract(src.r, histSrc->r, m.start, std::min(L, std::max(0L, m.avail)), src.sr));
+            const long La = std::min(L, std::max(0L, m.avail));
+            std::vector<float> dl, dr;
+            if (barLen > 0 && donorSubtract(src, m.start, La, barLen, dl, dr)) { cl.push_back(std::move(dl)); cr.push_back(std::move(dr)); continue; }
+            cl.push_back(lpcSubtract(src.l, histSrc->l, m.start, La, src.sr));
+            cr.push_back(lpcSubtract(src.r, histSrc->r, m.start, La, src.sr));
         }
     }
 #ifdef GRAVITY_DEBUG
@@ -908,7 +969,7 @@ std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quali
         }
         if (members.empty()) { R.message = "No se pudo alinear los golpes."; return R; }
         const long L = std::max<long>(256, std::min<long>((long)(cfg.winSec * sr), maxAvail));
-        R.shot = stackMembers(src, members, L, type != SoundType::HiHat ? &song.sep.harm : nullptr);
+        R.shot = stackMembers(src, members, L, type != SoundType::HiHat ? &song.sep.harm : nullptr, 240.0 / std::max(40.0, song.info.bpm) * src.sr);
         finalizeShot(R.shot, cfg, true);
         R.hitsUsed = (int)members.size();
         R.confidence = (float)std::min(1.0, std::max(0.0, sumCorr / members.size())) * (0.5f + 0.5f * std::min(1.0f, members.size() / 6.0f));
