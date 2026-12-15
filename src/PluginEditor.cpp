@@ -213,8 +213,8 @@ void GravityEditor::paintSong(juce::Graphics& g, const Skin& s, const GravityPro
     card(g, rSongCard(), s);
     g.setColour(s.text);
     g.setFont(bodyFont(15.f));
-    g.drawText("CANCIÓN", Rc(33, 93, 120, 22), juce::Justification::centredLeft, false);
-    const juce::String nm = v.songName.isEmpty() ? juce::String("SIN CANCIÓN") : v.songName.toUpperCase();
+    g.drawText(juce::String::fromUTF8("CANCIÓN"), Rc(33, 93, 120, 22), juce::Justification::centredLeft, false);
+    const juce::String nm = v.songName.isEmpty() ? juce::String::fromUTF8("SIN CANCIÓN") : v.songName.toUpperCase();
     pill(g, Rc(333.f - 190.f, 94.f, 190.f, 20.f), juce::Colour(0xFFCCFF00), juce::Colour(0xFF0A0A0A), 2.f, nm, 12.f, juce::Colour(0xFF0A0A0A));
 
     const auto well = rSongWell();
@@ -264,7 +264,7 @@ void GravityEditor::paintSong(juce::Graphics& g, const Skin& s, const GravityPro
     g.setFont(bodyFont(11.f));
     g.drawText("TEMPO", t1.reduced(10, 0), juce::Justification::centredLeft, false);
     g.setFont(bodyFont(18.f));
-    g.drawText(v.bpm > 0 ? juce::String((int)std::lround(v.bpm)) + " BPM" : juce::String("— BPM"), t1.reduced(10, 0), juce::Justification::centredRight, false);
+    g.drawText(v.bpm > 0 ? juce::String((int)std::lround(v.bpm)) + " BPM" : juce::String::fromUTF8("— BPM"), t1.reduced(10, 0), juce::Justification::centredRight, false);
     g.setColour(s.escBg);
     g.fillRoundedRectangle(t2, 12.f);
     g.setColour(s.ink);
@@ -274,7 +274,7 @@ void GravityEditor::paintSong(juce::Graphics& g, const Skin& s, const GravityPro
     g.drawText("ESCALA", t2.reduced(10, 0), juce::Justification::centredLeft, false);
     g.setColour(s.escVal);
     g.setFont(bodyFont(v.keyText.length() > 8 ? 15.f : 18.f));
-    g.drawText(v.keyText.isEmpty() ? juce::String("—") : v.keyText, t2.reduced(10, 0), juce::Justification::centredRight, false);
+    g.drawText(v.keyText.isEmpty() ? juce::String::fromUTF8("—") : v.keyText, t2.reduced(10, 0), juce::Justification::centredRight, false);
 }
 
 void GravityEditor::paintTypes(juce::Graphics& g, const Skin& s) {
@@ -505,7 +505,7 @@ void GravityEditor::paintPattern(juce::Graphics& g, const Skin& s, const Gravity
     card(g, rPatCard(), s);
     g.setColour(s.text);
     g.setFont(bodyFont(14.f));
-    g.drawText(juce::String("PATRÓN · ") + kTypeNames[proc.getType()], Rc(263, 297, 150, 18), juce::Justification::centredLeft, false);
+    g.drawText(juce::String::fromUTF8("PATRÓN · ") + kTypeNames[proc.getType()], Rc(263, 297, 150, 18), juce::Justification::centredLeft, false);
     pill(g, Rc(553.f - 136.f, 298.f, 136.f, 16.f), juce::Colour(0xFFCCFF00), juce::Colour(0xFF0A0A0A), 2.f, "ARRASTRA AL CHANNEL RACK", 9.f, juce::Colour(0xFF0A0A0A));
     const Rc well(263, 321, 290, 80);
     g.setColour(s.well);
@@ -552,7 +552,7 @@ void GravityEditor::paintPattern(juce::Graphics& g, const Skin& s, const Gravity
     for (int i = 0; i < 6; ++i)
         g.fillEllipse(mp.getX() + 14.f + (float)(i % 2) * 8.f, mp.getY() + 10.f + (float)(i / 2) * 6.f, 3.f, 3.f);
     g.setFont(bodyFont(11.f));
-    g.drawText(v.midiName.isEmpty() ? juce::String("SIN PATRÓN TODAVÍA") : v.midiName, Rc(mp.getX() + 34.f, mp.getY(), mp.getWidth() - 140.f, mp.getHeight()), juce::Justification::centredLeft, true);
+    g.drawText(v.midiName.isEmpty() ? juce::String::fromUTF8("SIN PATRÓN TODAVÍA") : v.midiName, Rc(mp.getX() + 34.f, mp.getY(), mp.getWidth() - 140.f, mp.getHeight()), juce::Justification::centredLeft, true);
     pill(g, Rc(mp.getRight() - 96.f, mp.getY() + 8.f, 90.f, 18.f), juce::Colour(0xFFCCFF00), juce::Colour(0xFF0A0A0A), 2.f, "CHANNEL RACK", 10.f, juce::Colour(0xFF0A0A0A));
 }
 
@@ -585,7 +585,7 @@ void GravityEditor::paintClone(juce::Graphics& g, const Skin& s, const GravityPr
     if (busy) {
         g.setColour(juce::Colour(0xFF0A0A0A));
         g.setFont(bodyFont(10.f));
-        g.drawText(v.status == GravityProcessor::Status::Cloning ? "CLONANDO · CLIC CANCELA" : "ANALIZANDO · CLIC CANCELA", Rc(r.getX() + 4.f, r.getBottom() - 30.f, r.getWidth() - 8.f, 14.f), juce::Justification::centred, false);
+        g.drawText(v.status == GravityProcessor::Status::Cloning ? juce::String::fromUTF8("CLONANDO · CLIC CANCELA") : juce::String::fromUTF8("ANALIZANDO · CLIC CANCELA"), Rc(r.getX() + 4.f, r.getBottom() - 30.f, r.getWidth() - 8.f, 14.f), juce::Justification::centred, false);
     }
 }
 
@@ -595,21 +595,21 @@ void GravityEditor::paintFooter(juce::Graphics& g, const Skin& s, const GravityP
     g.fillRect(r);
     g.setColour(juce::Colour(0xFFCCFF00));
     g.fillRect(Rc(4, 473, 712, 3));
-    juce::String t = "SUELTA MP3 · FLAC · WAV SOBRE LA ONDA · LATENCIA 0 ms";
+    juce::String t = juce::String::fromUTF8("SUELTA MP3 · FLAC · WAV SOBRE LA ONDA · LATENCIA 0 ms");
     using St = GravityProcessor::Status;
-    if (v.status == St::Analyzing) t = "ANALIZANDO LA CANCIÓN… " + juce::String((int)std::lround(v.progress * 100.f)) + "%";
-    else if (v.status == St::Cloning) t = "CLONANDO… " + juce::String((int)std::lround(v.progress * 100.f)) + "%";
+    if (v.status == St::Analyzing) t = juce::String::fromUTF8("ANALIZANDO LA CANCIÓN… ") + juce::String((int)std::lround(v.progress * 100.f)) + "%";
+    else if (v.status == St::Cloning) t = juce::String::fromUTF8("CLONANDO… ") + juce::String((int)std::lround(v.progress * 100.f)) + "%";
     else if (v.status == St::Error || (v.message.isNotEmpty() && v.status != St::Idle)) t = v.message.toUpperCase();
-    else if (v.status == St::Ready) t = "LISTO · ELIGE UN SONIDO Y PULSA CLONAR";
+    else if (v.status == St::Ready) t = juce::String::fromUTF8("LISTO · ELIGE UN SONIDO Y PULSA CLONAR");
     else if (v.status == St::Done) {
         auto two = [](int x) { return juce::String(x).paddedLeft('0', 2); };
         juce::String src = v.single ? juce::String("GOLPE REAL EN ") + two((int)(v.timeSec / 60)) + ":" + two((int)std::fmod(v.timeSec, 60.0)) : juce::String("PROMEDIO DE VARIOS GOLPES");
-        t = src + " · " + juce::String((int)std::lround(v.shotMs)) + " ms · ARRASTRA EL ONE-SHOT Y EL PATRÓN AL DAW";
+        t = src + juce::String::fromUTF8(" · ") + juce::String((int)std::lround(v.shotMs)) + juce::String::fromUTF8(" ms · ARRASTRA EL ONE-SHOT Y EL PATRÓN AL DAW");
     }
     g.setColour(s.footFg);
     g.setFont(bodyFont(12.f));
     g.drawText(t, Rc(18, 479, 540, 22), juce::Justification::centredLeft, true);
-    pill(g, rQuality(), juce::Colour(0xFFCCFF00), juce::Colour(0xFF0A0A0A), 2.f, proc.isQualityMax() ? "CALIDAD MAX" : "CALIDAD RÁPIDA", 12.f, juce::Colour(0xFF0A0A0A));
+    pill(g, rQuality(), juce::Colour(0xFFCCFF00), juce::Colour(0xFF0A0A0A), 2.f, proc.isQualityMax() ? "CALIDAD MAX" : juce::String::fromUTF8("CALIDAD RÁPIDA"), 12.f, juce::Colour(0xFF0A0A0A));
     g.setColour(s.footFg);
     g.drawLine(696.f, 497.f, 684.f + 14.f, 485.f, 2.5f);
     g.drawLine(696.f, 491.f, 690.f, 497.f, 2.5f);

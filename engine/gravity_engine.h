@@ -96,6 +96,8 @@ CloneResult cloneOneShot(const Song& song, SoundType type, Quality q, Progress c
 // Reconstruye un bombo limpio (barrido de tono + caida + click) a partir del golpe extraido.
 // Devuelve false si el golpe no se parece a un bombo; en ese caso se usa el original.
 bool resynthKick(const AudioBuf& in, AudioBuf& out);
+// Perfil de diagnostico: 8 bandas (dB relativos) y envolvente cada 10 ms de los primeros 120 ms.
+void shotProfile(const AudioBuf& shot, std::vector<float>& bandsDb, std::vector<float>& envDb);
 // Snare, clap y hi-hat: ruido regenerado con el mismo espectro y envolvente, sin tonos de fondo.
 bool resynthNoise(const AudioBuf& in, AudioBuf& out, SoundType type);
 // Bajo: suma de armonicos de la nota detectada (f0 en Hz).

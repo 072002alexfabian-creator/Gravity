@@ -739,6 +739,61 @@ CloneResult bassCandidate(const Song& song, const std::vector<BassNote>& notes, 
 }  // namespace
 
 // ============================================================ API
+
+// ---- Perfil espectral de un golpe (primeros 120 ms): sirve para comprobar que el sonido es del tipo pedido y para el
+// informe de diagnostico. Bandas: 30-60, 60-120, 120-250, 250-500, 500-1k, 1k-2k, 2k-4k, 4k-12k (dB relativos al maximo).
+void shotProfile(const AudioBuf& shot, std::vector<float>& bandsDb, std::vector<float>& envDb) {
+    bandsDb.assign(8, -99.f);
+    envDb.assign(12, -99.f);
+    const int sr = shot.sr;
+    const long n = (long)shot.size();
+    if (n < 64 || sr <= 0) return;
+    const std::vector<float> m = shot.mono();
+    const long N = std::min<long>(n, (long)(0.12 * sr));
+    int NF = 1;
+    while (NF < N) NF <<= 1;
+    NF = std::max(NF, 4096);
+    dsp::FFT fft(NF);
+    std::vector<dsp::cpx> b((size_t)NF, dsp::cpx(0, 0));
+    for (long i = 0; i < N; ++i) b[(size_t)i] = dsp::cpx((float)(m[(size_t)i] * (0.5 - 0.5 * std::cos(2.0 * dsp::kPi * (i + 0.5) / N))), 0.f);
+    fft.forward(b.data());
+    const double edges[9] = {30, 60, 120, 250, 500, 1000, 2000, 4000, 12000};
+    double e[8] = {0}, mx = 1e-20;
+    for (int k = 1; k < NF / 2; ++k) {
+        const double f = (double)k * sr / NF;
+        for (int j = 0; j < 8; ++j)
+            if (f >= edges[j] && f < edges[j + 1]) { e[j] += (double)std::norm(b[(size_t)k]); break; }
+    }
+    for (int j = 0; j < 8; ++j) mx = std::max(mx, e[j]);
+    for (int j = 0; j < 8; ++j) bandsDb[(size_t)j] = (float)(10.0 * std::log10(e[j] / mx + 1e-10));
+    const long w = (long)(0.010 * sr);
+    double pk = 1e-12;
+    std::vector<double> r(12, 0.0);
+    for (int j = 0; j < 12; ++j) {
+        double s = 0; long c = 0;
+        for (long i = j * w; i < (j + 1) * w && i < n; ++i, ++c) s += (double)m[(size_t)i] * m[(size_t)i];
+        r[(size_t)j] = c ? std::sqrt(s / c) : 0.0;
+        pk = std::max(pk, r[(size_t)j]);
+    }
+    for (int j = 0; j < 12; ++j) envDb[(size_t)j] = (float)(20.0 * std::log10(r[(size_t)j] / pk + 1e-6));
+}
+
+// 1 = el golpe tiene el perfil esperado del tipo; 0 = claramente es otro sonido (p. ej. un "snare" que es un bombo)
+static float typeFit(const AudioBuf& shot, SoundType t) {
+    std::vector<float> bd, ev;
+    shotProfile(shot, bd, ev);
+    double e[8], tot = 1e-20;
+    for (int j = 0; j < 8; ++j) { e[j] = std::pow(10.0, bd[(size_t)j] / 10.0); tot += e[j]; }
+    const double lo = (e[0] + e[1]) / tot, hi = (e[6] + e[7]) / tot, mid = (e[2] + e[3] + e[4] + e[5]) / tot;
+    switch (t) {
+        case SoundType::Kick:   return lo > 0.45 ? 1.f : 0.f;
+        case SoundType::Snare:  return (lo > 0.55 && hi < 0.05) ? 0.f : 1.f;
+        case SoundType::Clap:   return lo > 0.40 ? 0.f : 1.f;
+        case SoundType::HiHat:  return (hi < 0.35 || lo > 0.2) ? 0.f : 1.f;
+        default: (void)mid; return 1.f;
+    }
+}
+
 std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quality q, int maxCand, Progress cb) {
     std::vector<CloneResult> out;
     auto fail = [&](const std::string& msg) {
@@ -1040,6 +1095,8 @@ std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quali
         report(0.95f);
     }
     if (out.empty()) return fail("No se pudo clonar ese sonido de esta cancion.");
+    // los candidatos con perfil de otro instrumento (p. ej. un bombo entre los snares) pasan al final
+    std::stable_partition(out.begin(), out.end(), [&](const CloneResult& r) { return typeFit(r.shot, type) >= 0.5f; });
     return out;
 }
 

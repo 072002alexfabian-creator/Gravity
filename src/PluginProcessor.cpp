@@ -252,6 +252,7 @@ void GravityProcessor::doClone() {
         setStatus(Status::Ready, res.empty() ? juce::String("No se pudo clonar.") : juce::String::fromUTF8(res[0].message.c_str()));
         return;
     }
+    writeReport(res);
     {
         const juce::ScopedLock sl(lock);
         cands = std::move(res);
@@ -259,6 +260,36 @@ void GravityProcessor::doClone() {
         synthCache.clear();
     }
     doRender();
+}
+
+// Informe de diagnostico (texto corto en Documentos): permite ver que encontro el motor en una cancion real.
+void GravityProcessor::writeReport(const std::vector<gravity::CloneResult>& res) {
+    static const char* names[] = {"KICK", "SNARE", "CLAP", "HIHAT", "BAJO"};
+    juce::String name, key;
+    double bpm;
+    {
+        const juce::ScopedLock sl(lock);
+        name = view.songName; key = view.keyText; bpm = view.bpm;
+    }
+    juce::String r;
+    r << "GRAVITY reporte v1\n";
+    r << "cancion: " << name << " | bpm " << juce::String(bpm, 2) << " | escala " << key << "\n";
+    r << "tipo: " << names[soundType.load()] << " | candidatos: " << (int)res.size() << "\n";
+    r << "bandas dB: 30-60,60-120,120-250,250-500,500-1k,1k-2k,2k-4k,4k-12k | env dB cada 10 ms\n";
+    for (size_t k = 0; k < res.size() && k < 20; ++k) {
+        const auto& c = res[k];
+        std::vector<float> b, e;
+        gravity::shotProfile(c.shot, b, e);
+        r << "#" << (int)(k + 1) << (c.single ? " real" : " prom") << " t=" << juce::String(c.timeSec, 1) << "s dur=" << (int)std::lround(c.shot.seconds() * 1000.0)
+          << "ms golpes " << c.hitsUsed << "/" << c.hitsFound << " bandas";
+        for (float v : b) r << " " << (int)std::lround(v);
+        r << " env";
+        for (float v : e) r << " " << (int)std::lround(v);
+        r << " pasos";
+        for (const auto& n : c.pattern) r << " " << n.step;
+        r << "\n";
+    }
+    juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("Gravity_reporte.txt").replaceWithText(r);
 }
 
 void GravityProcessor::fillShotPeaks(const AudioBuf& b) {

@@ -97,6 +97,7 @@ private:
     void publish();                       // avisa a la interfaz
     bool progressCb(Status s, float v);
     void setStatus(Status s, const juce::String& msg = {});
+    void writeReport(const std::vector<gravity::CloneResult>& res);
     void fillShotPeaks(const gravity::AudioBuf& b);
     void writeExports();
 
