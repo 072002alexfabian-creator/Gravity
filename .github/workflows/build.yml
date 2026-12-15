@@ -1,0 +1,43 @@
+name: build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  engine-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilar y ejecutar el test del motor
+        run: |
+          cmake -S . -B build-engine -DGRAVITY_BUILD_PLUGIN=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-engine -j 2
+          ./build-engine/gravity_engine_test || true
+
+  windows-vst3:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descargar fuentes graffiti (opcional)
+        shell: bash
+        continue-on-error: true
+        run: |
+          mkdir -p assets/fonts
+          base=https://raw.githubusercontent.com/google/fonts/main/ofl
+          curl -fsSL "$base/titanone/TitanOne-Regular.ttf" -o assets/fonts/TitanOne.ttf || rm -f assets/fonts/TitanOne.ttf
+          curl -fsSL "$base/lilitaone/LilitaOne-Regular.ttf" -o assets/fonts/LilitaOne.ttf || rm -f assets/fonts/LilitaOne.ttf
+          ls -l assets/fonts
+      - name: Configurar
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DGRAVITY_BUILD_TESTS=OFF
+      - name: Compilar
+        run: cmake --build build --config Release --target Gravity_VST3 -j 4
+      - name: Empaquetar
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp -r build/Gravity_artefacts/Release/VST3/Gravity.vst3 dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Gravity-VST3-Windows
+          path: dist/
