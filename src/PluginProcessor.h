@@ -121,6 +121,7 @@ private:
     std::shared_ptr<gravity::AudioBuf> fullIn;           // cancion completa a 44.1 kHz (hilo de trabajo)
     std::shared_ptr<gravity::AudioBuf> drumsFull;        // bateria aislada por IA (hilo de trabajo)
     std::shared_ptr<gravity::Song> drumsSong;
+    double drumsSegStart = 0;
     std::shared_ptr<const PlayBuf> playBuf;              // bajo lock
     gravity::AudioBuf renderedShot;
     Params params;

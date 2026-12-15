@@ -118,7 +118,7 @@ bool separate(const gravity::AudioBuf& in, gravity::AudioBuf& drums, const std::
         if (!chk(api->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "Gravity", &env))) break;
         if (!chk(api->CreateSessionOptions(&opts))) break;
         const int hc = (int)std::thread::hardware_concurrency();
-        if (!chk(api->SetIntraOpNumThreads(opts, std::max(1, std::min(4, hc / 2))))) break;
+        if (!chk(api->SetIntraOpNumThreads(opts, std::max(2, std::min(8, hc - 2))))) break;
         if (!chk(api->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL))) break;
 #ifdef _WIN32
         if (!chk(api->CreateSession(env, model.getFullPathName().toWideCharPointer(), opts, &sess))) break;

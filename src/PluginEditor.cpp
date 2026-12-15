@@ -829,6 +829,8 @@ void GravityEditor::mouseDoubleClick(const juce::MouseEvent& e) {
     const P pa(toDesign((float)e.x), toDesign((float)e.y));
     const P p(pa.x, pa.y - kRowDy);
     for (int i = 0; i < 4; ++i)
+        if (rChip(i).contains(pa)) { proc.setType(i); proc.triggerPreview(true); return; }   // doble clic: selecciona y suena el one-shot
+    for (int i = 0; i < 4; ++i)
         if (rKnob(i).expanded(6.f).contains(pa)) { setKnob(i, (i == 1 || i == 3) ? 0.5f : 0.f); commitParams(); return; }
     if (eqOpen) return;
     const auto in = rShotInner();

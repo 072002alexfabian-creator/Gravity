@@ -260,16 +260,15 @@ bool analyzeSong(const AudioBuf& input, Quality q, Song& out, Progress cb, std::
     return true;
 }
 
-bool makeDrumsSong(const Song& base, const AudioBuf& drumsFull, Song& out, Progress cb) {
-    if (!base.ready || drumsFull.empty()) return false;
+bool makeDrumsSong(const Song& base, const AudioBuf& drumsSeg, double segStart, Song& out, Progress cb) {
+    if (!base.ready || drumsSeg.empty()) return false;
     out = base;
-    const long a = (long)std::llround(base.regionStart * drumsFull.sr);
-    const long len = (long)base.mix.size();
-    if (a < 0 || a + len > (long)drumsFull.size()) return false;
-    out.mix.sr = drumsFull.sr;
-    out.mix.l.assign(drumsFull.l.begin() + a, drumsFull.l.begin() + a + len);
-    out.mix.r.assign(drumsFull.r.begin() + a, drumsFull.r.begin() + a + len);
-    out.fullMono = drumsFull.mono();
+    const long a = (long)std::llround((base.regionStart - segStart) * drumsSeg.sr);
+    const long len = std::min<long>((long)base.mix.size(), (long)drumsSeg.size() - a);
+    if (a < 0 || len < (long)(4 * drumsSeg.sr)) return false;
+    out.mix.sr = drumsSeg.sr;
+    out.mix.l.assign(drumsSeg.l.begin() + a, drumsSeg.l.begin() + a + len);
+    out.mix.r.assign(drumsSeg.r.begin() + a, drumsSeg.r.begin() + a + len);
     out.sep = separateHPSS(out.mix, cb ? cb : Progress());
     if (out.sep.nFrames == 0) return false;
     out.info.barPhase = estimateBarPhase(out.sep, out.info);

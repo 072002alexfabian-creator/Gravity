@@ -140,7 +140,9 @@ bool readWav(const std::string& path, AudioBuf& out);  // PCM 16/24/32 y float (
 
 // Cancion con solo la bateria: reemplaza la mezcla analizada por la bateria aislada (misma region), recalcula la
 // separacion percusiva y el inicio de compas. Tempo y tonalidad se conservan de la cancion original.
-bool makeDrumsSong(const Song& base, const AudioBuf& drumsFull, Song& out, Progress cb);
+// 'drumsSeg' es la bateria aislada de un tramo de la cancion que empieza en segStart (segundos). La mezcla de 'out' pasa a ser ese tramo
+// (desde regionStart); fullMono se conserva de la cancion original para el MIDI de toda la cancion.
+bool makeDrumsSong(const Song& base, const AudioBuf& drumsSeg, double segStart, Song& out, Progress cb);
 
 // MIDI de varias pistas (formato 1): una pista y un canal MIDI por sonido.
 struct MidiTrack {

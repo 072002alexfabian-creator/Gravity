@@ -294,6 +294,11 @@ void GravityProcessor::doClone() {
     bool aiOk = false;
     if (wantAi) {
         if (!drumsFull) {
+            // la IA solo trabaja sobre el tramo analizado (maximo 60 s): es lo que hace falta para clonar y evita esperas largas
+            const double sr = fullIn ? (double)fullIn->sr : 44100.0;
+            const double segStart = std::max(0.0, song->regionStart);
+            const long a = (long)(segStart * sr);
+            const long len = fullIn ? std::min<long>((long)fullIn->size() - a, (long)(std::min(song->mix.seconds(), 60.0) * sr)) : 0;
             auto out = std::make_unique<AudioBuf>();
             juce::String err;
             {
@@ -301,14 +306,21 @@ void GravityProcessor::doClone() {
                 view.message = juce::String::fromUTF8("Aislando los drums con IA…");
             }
             publish();
-            const bool ok = fullIn && AiDrums::separate(*fullIn, *out, [this](float v) { return progressCb(Status::Cloning, 0.55f * v); }, err);
+            bool ok = false;
+            if (len > (long)(4 * sr)) {
+                AudioBuf seg;
+                seg.sr = fullIn->sr;
+                seg.l.assign(fullIn->l.begin() + a, fullIn->l.begin() + a + len);
+                seg.r.assign(fullIn->r.begin() + a, fullIn->r.begin() + a + len);
+                ok = AiDrums::separate(seg, *out, [this](float v) { return progressCb(Status::Cloning, 0.55f * v); }, err);
+            } else err = "tramo muy corto";
             if (cancelFlag.load()) { setStatus(Status::Ready, juce::String::fromUTF8("Cancelado.")); return; }
-            if (ok) { drumsFull = std::move(out); drumsSong.reset(); }
+            if (ok) { drumsFull = std::move(out); drumsSegStart = segStart; drumsSong.reset(); }
             else aiNote = juce::String::fromUTF8("IA no disponible (") + err + juce::String::fromUTF8("): se usó el método clásico. ");
         }
         if (drumsFull && !drumsSong) {
             auto ds = std::make_shared<Song>();
-            if (makeDrumsSong(*song, *drumsFull, *ds, [this](float v) { return progressCb(Status::Cloning, 0.55f + 0.05f * v); })) drumsSong = ds;
+            if (makeDrumsSong(*song, *drumsFull, drumsSegStart, *ds, [this](float v) { return progressCb(Status::Cloning, 0.55f + 0.05f * v); })) drumsSong = ds;
             else aiNote = juce::String::fromUTF8("No pude usar la bateria aislada por IA: método clásico. ");
         }
         aiOk = drumsSong != nullptr;
