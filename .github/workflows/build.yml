@@ -13,7 +13,7 @@ jobs:
         run: |
           cmake -S . -B build-engine -DGRAVITY_BUILD_PLUGIN=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build build-engine -j 2
-          ./build-engine/gravity_engine_test || true
+          ./build-engine/gravity_engine_test || true   # el test sintetico es informativo (ver README)
 
   windows-vst3:
     runs-on: windows-latest
@@ -29,9 +29,20 @@ jobs:
           curl -fsSL "$base/lilitaone/LilitaOne-Regular.ttf" -o assets/fonts/LilitaOne.ttf || rm -f assets/fonts/LilitaOne.ttf
           ls -l assets/fonts
       - name: Configurar
-        run: cmake -S . -B build  -DGRAVITY_BUILD_TESTS=OFF
+        run: cmake -S . -B build -DGRAVITY_BUILD_TESTS=OFF
       - name: Compilar
-        run: cmake --build build --config Release --target Gravity_VST3 -j 4
+        shell: bash
+        run: |
+          set +e
+          cmake --build build --config Release --target Gravity_VST3 -j 4 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" != "0" ]; then
+            grep -E "error C[0-9]+|error:|fatal error|LNK[0-9]+" build.log | sort -u | head -n 10 | while IFS= read -r line; do
+              line="${line//$'\r'/}"
+              echo "::error::${line:0:900}"
+            done
+          fi
+          exit $code
       - name: Empaquetar
         shell: bash
         run: |
