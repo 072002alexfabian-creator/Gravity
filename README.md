@@ -17,7 +17,9 @@ Fuentes graffiti (Titan One, Lilita One): el workflow las descarga de `google/fo
 ## Uso
 1. Suelta la canción sobre la onda (o haz clic en la onda para elegir el archivo). Se analiza una región de 45 s (RÁPIDA) o 120 s (MAX) con más actividad.
 2. Elige el tipo de sonido y pulsa **CLONAR**.
-3. En ONE-SHOT aparece `1/3`: son los **candidatos** ordenados por probabilidad. Si el primero no es el sonido que buscas, haz clic para ver el siguiente.
+3. En ONE-SHOT aparece `‹ 01/20 ›`: hasta 20 **candidatos**. Los primeros son promedios de varios golpes; el resto son **golpes reales sueltos** de la canción (el pie dice en qué minuto está), los más aislados primero. Usa las flechas para recorrerlos.
+   - **Clic en la onda del one-shot = suena.** Arrastrarla = exportar el WAV.
+   - En el **KICK** aparece el botón `LIMPIO`/`ORIG`: LIMPIO reconstruye el bombo (barrido de tono + caída + click) a partir del golpe, sin melodía ni ruido de fondo; ORIG deja la grabación tal cual.
 4. Ajusta CLEAN, PAN, ATTACK, fades (puntos lima sobre la onda) y el EQ de 8 bandas (flecha bajo PAN). Clic en el número de una perilla para escribir el valor; doble clic restablece.
 5. Arrastra el **one-shot** (la onda) o el **patrón** (la pastilla MIDI) al DAW. Los archivos quedan en `%TEMP%\Gravity\` (WAV 24-bit, MIDI).
 6. El plugin también suena: toca cualquier nota MIDI (el bajo se transpone respecto a su nota raíz; la batería no cambia de tono).
@@ -32,7 +34,9 @@ HPSS (Fitzgerald) en trozos de 12 s → tempo por flujo espectral + autocorrelac
 
 ## Limitaciones conocidas
 - **No hay garantía de “idéntico”** en mezclas completas: lo que suena a la vez que el golpe (voces, sintetizadores, otro bombo en capa) no se puede separar perfectamente sin modelos neuronales.
-- En la prueba sintética (128 BPM, 16 compases): tempo exacto (127,99); **bombo, aplauso y hi-hat** aparecen entre los candidatos con correlación >0,9 con el sonido original; **snare y bajo no** (el snare se confunde con el aplauso y con restos del bombo; el bajo da el tono raíz correcto pero la forma de onda no coincide). La escala salió F# MAYOR en vez de F# MENOR (relativa/ambigua). Con música real no hay números todavía.
+- En la prueba sintética (128 BPM, 16 compases, con acorde y melodía de fondo): tempo exacto (127,99) y escala correcta. **Bombo** (candidato 2), **aplauso** (candidato 1) y **hi-hat** (candidato 2) aparecen con correlación >0,9; **snare y bajo no** (el snare se confunde con el aplauso y con restos del bombo; el bajo da el tono raíz correcto pero la forma de onda no coincide). Con música real no hay números todavía: puede que el mejor candidato no sea el primero.
+- Solo el **bombo** se reconstruye limpio. Snare, clap y hi-hat son ruido: se limpian promediando golpes y con el control CLEAN, pero pueden conservar algo del fondo.
+- **Patrón MIDI:** los golpes se validan comparándolos con el propio one-shot. En la prueba el patrón de snare y clap salió exacto; el del bombo y el hi-hat solo en parte, y el del bajo es aproximado.
 - El inicio de compás es ambiguo entre pulso 1 y 3 en muchas canciones; el patrón puede salir desplazado.
 - Sin cola de reverb ni capas largas: el one-shot es el golpe, no el “sample de librería” limpio de una producción.
 - Los controles no están expuestos como parámetros automatizables del DAW. Se guardan en el proyecto (tipo, skin, CLEAN/PAN/ATTACK, fades, EQ) pero **no** la canción: hay que volver a soltarla.
@@ -47,4 +51,4 @@ Para acercarse a “idéntico” en mezclas densas, el siguiente paso es separar
 Revisa la licencia de cada peso antes de distribuirlo.
 
 ## Estructura
-`engine/` motor C++17 sin dependencias · `tests/engine_test.cpp` canción sintética y comprobaciones · `src/` procesador e interfaz JUCE · `CMakeLists.txt` · `.github/workflows/build.yml`.
+`engine/` motor C++17 sin dependencias (`synth.cpp` = bombo limpio) · `tests/engine_test.cpp` canción sintética y comprobaciones · `src/` procesador e interfaz JUCE · `CMakeLists.txt` · `.github/workflows/build.yml`.

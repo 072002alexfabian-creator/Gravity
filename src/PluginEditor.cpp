@@ -321,8 +321,22 @@ void GravityEditor::paintShot(juce::Graphics& g, const Skin& s, const GravityPro
         tri.addTriangle(pb.getCentreX() - 2.5f, pb.getCentreY() - 4.f, pb.getCentreX() - 2.5f, pb.getCentreY() + 4.f, pb.getCentreX() + 4.f, pb.getCentreY());
         g.fillPath(tri);
     }
-    if (v.candCount > 1)
-        pill(g, rCand(), juce::Colour(0xFFCCFF00), juce::Colour(0xFF0A0A0A), 2.f, juce::String(v.candIdx + 1) + "/" + juce::String(v.candCount), 10.f, juce::Colour(0xFF0A0A0A));
+    if (v.candCount > 1) {
+        const auto cr = rCand();
+        pill(g, cr, juce::Colour(0xFFCCFF00), juce::Colour(0xFF0A0A0A), 2.f, "", 10.f, juce::Colour(0xFF0A0A0A));
+        g.setColour(juce::Colour(0xFF0A0A0A));
+        g.setFont(bodyFont(10.f));
+        auto two = [](int x) { return juce::String(x).paddedLeft('0', 2); };
+        g.drawText(two(v.candIdx + 1) + "/" + two(v.candCount), cr.reduced(10.f, 0.f), juce::Justification::centred, false);
+        juce::Path l, r;
+        l.addTriangle(cr.getX() + 8.f, cr.getCentreY(), cr.getX() + 12.f, cr.getCentreY() - 3.f, cr.getX() + 12.f, cr.getCentreY() + 3.f);
+        r.addTriangle(cr.getRight() - 8.f, cr.getCentreY(), cr.getRight() - 12.f, cr.getCentreY() - 3.f, cr.getRight() - 12.f, cr.getCentreY() + 3.f);
+        g.fillPath(l);
+        g.fillPath(r);
+    }
+    if (proc.getType() == (int)SoundType::Kick && v.hasShot)
+        pill(g, rClean(), v.synthApplied ? juce::Colour(0xFFCCFF00) : s.chipBg, juce::Colour(0xFF0A0A0A), 2.f,
+             proc.getUseOriginal() ? "ORIG" : "LIMPIO", 9.f, v.synthApplied ? juce::Colour(0xFF0A0A0A) : s.chipFg);
 
     const auto well = rShotWell();
     g.setColour(s.well);
@@ -587,7 +601,11 @@ void GravityEditor::paintFooter(juce::Graphics& g, const Skin& s, const GravityP
     else if (v.status == St::Cloning) t = "CLONANDO… " + juce::String((int)std::lround(v.progress * 100.f)) + "%";
     else if (v.status == St::Error || (v.message.isNotEmpty() && v.status != St::Idle)) t = v.message.toUpperCase();
     else if (v.status == St::Ready) t = "LISTO · ELIGE UN SONIDO Y PULSA CLONAR";
-    else if (v.status == St::Done) t = "LISTO · ARRASTRA EL ONE-SHOT Y EL PATRÓN A TU DAW";
+    else if (v.status == St::Done) {
+        auto two = [](int x) { return juce::String(x).paddedLeft('0', 2); };
+        juce::String src = v.single ? juce::String("GOLPE REAL EN ") + two((int)(v.timeSec / 60)) + ":" + two((int)std::fmod(v.timeSec, 60.0)) : juce::String("PROMEDIO DE VARIOS GOLPES");
+        t = src + " · " + juce::String((int)std::lround(v.shotMs)) + " ms · ARRASTRA EL ONE-SHOT Y EL PATRÓN AL DAW";
+    }
     g.setColour(s.footFg);
     g.setFont(bodyFont(12.f));
     g.drawText(t, Rc(18, 479, 540, 22), juce::Justification::centredLeft, true);
@@ -614,7 +632,7 @@ bool GravityEditor::isInterestedInFileDrag(const juce::StringArray& files) {
     }
     return false;
 }
-void GravityEditor::filesDropped(const juce::StringArray& files, int, int) {
+void GravityEditor::fileDropped(const juce::StringArray& files, int, int) {
     for (auto& f : files)
         if (isInterestedInFileDrag(juce::StringArray(f))) { proc.loadSong(juce::File(f)); return; }
 }
@@ -708,7 +726,8 @@ void GravityEditor::mouseDown(const juce::MouseEvent& e) {
 
     // tarjeta del one-shot
     if (rPlay().contains(p)) { proc.triggerPreview(!v.playing); return; }
-    if (v.candCount > 1 && rCand().contains(p)) { proc.selectCandidate(v.candIdx + 1); return; }
+    if (v.candCount > 1 && rCand().contains(p)) { proc.selectCandidate(v.candIdx + (p.x < rCand().getCentreX() ? -1 : 1)); return; }
+    if (proc.getType() == (int)SoundType::Kick && v.hasShot && rClean().contains(p)) { proc.setUseOriginal(!proc.getUseOriginal()); repaint(); return; }
     if (rEqArrow().contains(p)) { eqOpen = true; repaint(); return; }
     for (int i = 0; i < 3; ++i) {
         if (!knobText(i).isEmpty() && rKnobValue(i).contains(p)) { startEdit(i); return; }
@@ -767,7 +786,11 @@ void GravityEditor::mouseDrag(const juce::MouseEvent& e) {
     }
 }
 
-void GravityEditor::mouseUp(const juce::MouseEvent&) { drag = Drag::None; dragIdx = -1; }
+void GravityEditor::mouseUp(const juce::MouseEvent&) {
+    if (drag == Drag::ExportWav && !exported) proc.triggerPreview(true);   // clic en la onda: suena el one-shot
+    drag = Drag::None;
+    dragIdx = -1;
+}
 
 void GravityEditor::mouseDoubleClick(const juce::MouseEvent& e) {
     const P p(toDesign((float)e.x), toDesign((float)e.y));

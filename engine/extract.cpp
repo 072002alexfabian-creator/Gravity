@@ -227,20 +227,99 @@ float trimmedMean(std::vector<float>& v) {
 
 struct Member { long start; double gain; long avail; };
 
-AudioBuf stackMembers(const AudioBuf& src, const std::vector<Member>& mem, long L) {
+// Prediccion lineal (Burg) del pasado del golpe: lo que ya sonaba ANTES del golpe y sigue sonando durante el
+// (pads, melodias sostenidas, bajos largos, voces) se extrapola y se resta; lo que nace con el golpe queda.
+static bool burgLpc(const std::vector<float>& x, int P, std::vector<double>& a) {
+    const int N = (int)x.size();
+    if (N < 4 * P) return false;
+    std::vector<double> f(x.begin(), x.end()), b(x.begin(), x.end());
+    a.assign((size_t)P + 1, 0.0);
+    a[0] = 1.0;
+    std::vector<double> tmp((size_t)P + 1);
+    for (int m = 1; m <= P; ++m) {
+        double num = 0, den = 0;
+        for (int n = m; n < N; ++n) {
+            num += f[(size_t)n] * b[(size_t)n - 1];
+            den += f[(size_t)n] * f[(size_t)n] + b[(size_t)n - 1] * b[(size_t)n - 1];
+        }
+        const double k = (den > 1e-20) ? -2.0 * num / den : 0.0;
+        for (int i = 0; i <= m; ++i) tmp[(size_t)i] = a[(size_t)i] + k * a[(size_t)(m - i)];
+        for (int i = 0; i <= m; ++i) a[(size_t)i] = tmp[(size_t)i];
+        for (int n = N - 1; n >= m; --n) {
+            const double fn = f[(size_t)n], bn = b[(size_t)n - 1];
+            f[(size_t)n] = fn + k * bn;
+            b[(size_t)n] = bn + k * fn;
+        }
+    }
+    return true;
+}
+
+static std::vector<float> lpcSubtract(const std::vector<float>& ch, const std::vector<float>& hs, long start, long L, int sr) {
+    std::vector<float> out((size_t)L, 0.f);
+    const long n = (long)ch.size();
+    for (long i = 0; i < L; ++i) { const long p = start + i; out[(size_t)i] = (p >= 0 && p < n) ? ch[(size_t)p] : 0.f; }
+    const long gap = (long)(0.0015 * sr), H = std::min<long>(6144, start - gap);
+    if (H < 1536) return out;
+    const int P = 80;  // orden alto: cubre varias notas a la vez
+    std::vector<float> hist(hs.begin() + (start - gap - H), hs.begin() + (start - gap));
+    std::vector<double> a;
+    if (!burgLpc(hist, P, a)) return out;
+    for (int k = 1; k <= P; ++k) a[(size_t)k] *= std::pow(0.99997, k);  // ensancha polos: evita que la prediccion explote
+    float hp = 0.f;
+    for (float v : hist) hp = std::max(hp, std::fabs(v));
+    const long M = gap + L;
+    std::vector<double> y((size_t)(H + M));
+    for (long i = 0; i < H; ++i) y[(size_t)i] = hist[(size_t)i];
+    for (long i = H; i < H + M; ++i) {
+        double s = 0;
+        for (int k = 1; k <= P; ++k) s -= a[(size_t)k] * y[(size_t)(i - k)];
+        y[(size_t)i] = std::max<double>(-1.2 * hp, std::min<double>(1.2 * hp, s));
+    }
+    const long fadeStart = (long)(0.30 * sr), fadeEnd = (long)(0.60 * sr);  // la prediccion pierde fiabilidad con el tiempo
+    for (long i = 0; i < L; ++i) {
+        const float w = i < fadeStart ? 1.f : (i > fadeEnd ? 0.f : 1.f - (float)(i - fadeStart) / (float)(fadeEnd - fadeStart));
+        out[(size_t)i] -= w * (float)y[(size_t)(H + gap + i)];
+    }
+    return out;
+}
+
+AudioBuf stackMembers(const AudioBuf& src, const std::vector<Member>& mem, long L, const AudioBuf* histSrc = nullptr) {
+    const bool lpc = histSrc != nullptr;
     AudioBuf out;
     out.sr = src.sr;
     out.resize((size_t)L);
+    std::vector<std::vector<float>> cl, cr;
+    if (lpc) {
+        for (const auto& m : mem) {
+            cl.push_back(lpcSubtract(src.l, histSrc->l, m.start, std::min(L, std::max(0L, m.avail)), src.sr));
+            cr.push_back(lpcSubtract(src.r, histSrc->r, m.start, std::min(L, std::max(0L, m.avail)), src.sr));
+        }
+    }
+#ifdef GRAVITY_DEBUG
+    if (lpc && !mem.empty()) {
+        double e0 = 0, e1 = 0;
+        const long k0 = (long)(0.2 * src.sr), k1 = std::min<long>(L, (long)(0.4 * src.sr));
+        for (long i = k0; i < k1 && i < (long)cl[0].size(); ++i) { const long p = mem[0].start + i; e0 += (double)src.l[(size_t)p] * src.l[(size_t)p]; e1 += (double)cl[0][(size_t)i] * cl[0][(size_t)i]; }
+        std::fprintf(stderr, "  [lpc] tail energy before %.4g after %.4g (start=%ld)\n", e0, e1, mem[0].start);
+    }
+#endif
     std::vector<float> vl, vr;
     for (long i = 0; i < L; ++i) {
         vl.clear(); vr.clear();
-        for (const auto& m : mem) {
+        for (size_t mi = 0; mi < mem.size(); ++mi) {
+            const auto& m = mem[mi];
             if (i >= m.avail) continue;
-            const long p = m.start + i;
-            if (p < 0 || p >= (long)src.size()) continue;
             const float g = (float)(1.0 / m.gain);
-            vl.push_back(src.l[(size_t)p] * g);
-            vr.push_back(src.r[(size_t)p] * g);
+            if (lpc) {
+                if (i >= (long)cl[mi].size()) continue;
+                vl.push_back(cl[mi][(size_t)i] * g);
+                vr.push_back(cr[mi][(size_t)i] * g);
+            } else {
+                const long p = m.start + i;
+                if (p < 0 || p >= (long)src.size()) continue;
+                vl.push_back(src.l[(size_t)p] * g);
+                vr.push_back(src.r[(size_t)p] * g);
+            }
         }
         if (vl.empty()) continue;
         out.l[(size_t)i] = trimmedMean(vl);
@@ -248,7 +327,6 @@ AudioBuf stackMembers(const AudioBuf& src, const std::vector<Member>& mem, long 
     }
     return out;
 }
-
 void finalizeShot(AudioBuf& s, const TypeCfg& cfg, bool trimTail) {
     const long n = (long)s.size();
     if (n < 64) return;
@@ -362,7 +440,7 @@ void buildPattern(const std::vector<PatHit>& hitsIn, const SongInfo& info, bool 
         if (cons.empty() || total == 0) continue;
         explained /= total;
         prec /= cons.size();
-        const double score = explained * prec - 0.03 * L;
+        const double score = explained * prec - 0.08 * L;
         consByL[L] = cons;
         if (score > bestScore) { bestScore = score; bestL = L; }
     }
@@ -588,7 +666,10 @@ CloneResult bassCandidate(const Song& song, const std::vector<BassNote>& notes, 
     R.hitsUsed = (int)members.size();
     R.confidence = (float)std::min(1.0, std::max(0.0, sumCorr / members.size())) * (0.5f + 0.5f * std::min(1.0f, members.size() / 4.0f));
     std::vector<PatHit> ph;
-    for (auto& n : notes) ph.push_back({(double)n.start / sr, n.rms, n.pitch, (double)(n.end - n.start) / sr});
+    float maxRms = 1e-9f;
+    for (auto& n : notes) maxRms = std::max(maxRms, n.rms);
+    for (auto& n : notes)   // solo notas reales: con fuerza y duracion suficientes (descarta restos y armonicos sueltos)
+        if (n.rms >= 0.25f * maxRms && (double)(n.end - n.start) / sr >= 0.06) ph.push_back({(double)n.start / sr, n.rms, n.pitch, (double)(n.end - n.start) / sr});
     buildPattern(ph, song.info, true, rootPitch, R);
     R.ok = !R.shot.empty();
     return R;
@@ -611,7 +692,7 @@ std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quali
     const bool max = (q == Quality::Max);
     const size_t kMax = max ? 24 : 8;
     const TypeCfg cfg = cfgFor(type);
-    maxCand = std::max(1, std::min(5, maxCand));
+    maxCand = std::max(1, std::min(24, maxCand));
     report(0.05f);
 
     // ================================================================ BAJO
@@ -772,7 +853,8 @@ std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quali
     }
 
     // ---- construye un candidato a partir de un grupo
-    auto fromCluster = [&](int mainC) -> CloneResult {
+    std::map<int, std::vector<PatHit>> patCache;
+    auto fromCluster = [&](int mainC, int single = -1) -> CloneResult {
         CloneResult R;
         R.hitsFound = (int)peaks.size();
         std::vector<size_t> mi;
@@ -781,7 +863,8 @@ std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quali
         std::sort(mi.begin(), mi.end(), [&](size_t a, size_t b) {
             return hits[a].purity * hits[a].strength > hits[b].purity * hits[b].strength;
         });
-        {   // si la mayoria son golpes aislados se usan solo esos
+        if (single >= 0) mi.assign(1, (size_t)single);
+        else {   // si la mayoria son golpes aislados se usan solo esos
             std::vector<size_t> pure;
             for (size_t idx : mi) if (hits[idx].purity >= 0.5f) pure.push_back(idx);
             if (pure.size() >= 3 && pure.size() * 2 >= mi.size()) mi = pure;
@@ -825,22 +908,75 @@ std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quali
         }
         if (members.empty()) { R.message = "No se pudo alinear los golpes."; return R; }
         const long L = std::max<long>(256, std::min<long>((long)(cfg.winSec * sr), maxAvail));
-        R.shot = stackMembers(src, members, L);
+        R.shot = stackMembers(src, members, L, type != SoundType::HiHat ? &song.sep.harm : nullptr);
         finalizeShot(R.shot, cfg, true);
         R.hitsUsed = (int)members.size();
         R.confidence = (float)std::min(1.0, std::max(0.0, sumCorr / members.size())) * (0.5f + 0.5f * std::min(1.0f, members.size() / 6.0f));
-        if (members.size() < 3) R.message = "Aviso: pocos golpes repetidos; el resultado puede traer restos de otros sonidos.";
-        std::vector<PatHit> ph;
-        for (size_t idx : patIdx) ph.push_back({(double)(hits[idx].start + pre) / sr, hits[idx].strength, 60, 0.0});
-        buildPattern(ph, song.info, false, 60, R);
+        if (single >= 0) { R.single = true; R.timeSec = song.regionStart + (double)(hits[(size_t)single].start + pre) / sr; }
+        else if (members.size() < 3) R.message = "Aviso: pocos golpes repetidos; el resultado puede traer restos de otros sonidos.";
+        // el patron se verifica con el propio one-shot: un golpe cuenta solo si se parece de verdad a la plantilla
+        // (asi no entran notas de bajo, restos de otros instrumentos ni golpes falsos)
+        auto cached = patCache.find(mainC);
+        if (cached == patCache.end() && single < 0) {
+            const std::vector<float> tm = R.shot.mono();
+            const long G3 = std::min<long>((long)tm.size(), 2048);
+            auto nccAt = [&](long st) {
+                double best = -1;
+                for (long lag = -24; lag <= 24; lag += 2) {
+                    const long s0 = st + lag;
+                    if (s0 < 0 || s0 + G3 >= n) continue;
+                    double ab = 0, aa = 0, bb = 0;
+                    for (long i = 0; i < G3; ++i) { const double a = tm[(size_t)i], b = mono[(size_t)(s0 + i)]; ab += a * b; aa += a * a; bb += b * b; }
+                    best = std::max(best, ab / (std::sqrt(aa * bb) + 1e-12));
+                }
+                return best;
+            };
+            std::vector<double> mn;
+            for (auto& m : members) mn.push_back(nccAt(m.start));
+            std::sort(mn.begin(), mn.end());
+            const double med = mn.empty() ? 0.5 : mn[mn.size() / 2];
+            const double thr = std::min(0.40, std::max(0.18, 0.40 * med));
+            std::vector<PatHit> ph;
+            for (size_t i = 0; i < hits.size(); ++i)
+                if (hits[i].cluster == mainC || nccAt(hits[i].start) >= thr) ph.push_back({(double)(hits[i].start + pre) / sr, hits[i].strength, 60, 0.0});
+            cached = patCache.emplace(mainC, std::move(ph)).first;
+        }
+        if (cached != patCache.end()) buildPattern(cached->second, song.info, false, 60, R);
         R.ok = !R.shot.empty();
         return R;
     };
 
-    for (size_t i = 0; i < rankC.size() && (int)out.size() < maxCand; ++i) {
+    // 1) apilado de los grupos mas probables (promedio de todos sus golpes)
+    const size_t nStack = std::min<size_t>(rankC.size(), 3);
+    for (size_t i = 0; i < nStack && (int)out.size() < maxCand; ++i) {
         CloneResult R = fromCluster(rankC[i]);
         if (R.ok) out.push_back(std::move(R));
-        report(0.4f + 0.55f * (float)(i + 1) / (float)std::max<size_t>(1, std::min<size_t>(rankC.size(), (size_t)maxCand)));
+        report(0.4f + 0.2f * (float)(i + 1) / (float)nStack);
+    }
+    // 2) golpes sueltos reales de la cancion, los mas aislados primero (como un selector de "golpes encontrados")
+    if (maxCand > 3) {
+        std::vector<size_t> pool;
+        for (size_t c = 0; c < std::min<size_t>(rankC.size(), 2); ++c)
+            for (size_t idx = 0; idx < hits.size(); ++idx)
+                if (hits[idx].cluster == rankC[c] && hits[idx].avail > (long)(0.06 * sr)) pool.push_back(idx);
+        auto score = [&](size_t i) {
+            const Hit& h = hits[i];
+            const float cl = (h.cluster == rankC[0]) ? 1.0f : 0.8f;
+            return cl * (0.55f * h.purity + 0.25f * std::min(1.f, h.strength / maxStr) + 0.20f * std::min(1.f, (float)h.avail / (float)(cfg.winSec * sr)));
+        };
+        std::sort(pool.begin(), pool.end(), [&](size_t a, size_t b) { return score(a) > score(b); });
+        std::vector<double> chosen;
+        for (size_t idx : pool) {
+            if ((int)out.size() >= maxCand) break;
+            const double ts = (double)hits[idx].start / sr;
+            bool near = false;
+            for (double c : chosen) if (std::fabs(c - ts) < 1.0) near = true;  // no repetir el mismo compas
+            if (near) continue;
+            chosen.push_back(ts);
+            CloneResult R = fromCluster(hits[idx].cluster, (int)idx);
+            if (R.ok) out.push_back(std::move(R));
+        }
+        report(0.95f);
     }
     if (out.empty()) return fail("No se pudo clonar ese sonido de esta cancion.");
     return out;

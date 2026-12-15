@@ -122,6 +122,11 @@ void GravityProcessor::startClone() {
     worker->notify();
 }
 void GravityProcessor::setType(int t) { soundType = t; }
+void GravityProcessor::setUseOriginal(bool o) {
+    useOriginal = o;
+    jobRender = true;
+    worker->notify();
+}
 void GravityProcessor::triggerPreview(bool on) { previewReq = on ? 1 : 2; }
 
 void GravityProcessor::selectCandidate(int idx) {
@@ -241,7 +246,7 @@ void GravityProcessor::doLoad(const juce::File& f) {
 void GravityProcessor::doClone() {
     if (!song) { setStatus(Status::Error, "Primero suelta una cancion sobre la onda."); return; }
     setStatus(Status::Cloning);
-    auto res = cloneCandidates(*song, (SoundType)soundType.load(), qualityMax ? Quality::Max : Quality::Fast, 3,
+    auto res = cloneCandidates(*song, (SoundType)soundType.load(), qualityMax ? Quality::Max : Quality::Fast, 20,
                                [this](float v) { return progressCb(Status::Cloning, v); });
     if (res.empty() || !res[0].ok) {
         setStatus(Status::Ready, res.empty() ? juce::String("No se pudo clonar.") : juce::String::fromUTF8(res[0].message.c_str()));
@@ -251,6 +256,7 @@ void GravityProcessor::doClone() {
         const juce::ScopedLock sl(lock);
         cands = std::move(res);
         view.candIdx = 0;
+        synthCache.clear();
     }
     doRender();
 }
@@ -285,10 +291,23 @@ void GravityProcessor::doRender() {
         p = params;
         e = eq;
     }
+    // bombo: se reconstruye limpio (sin melodia ni ruido de fondo) salvo que se pida el original
+    AudioBuf base = c.shot;
+    bool synthOk = false;
+    if (soundType.load() == (int)SoundType::Kick && !useOriginal) {
+        int idx;
+        { const juce::ScopedLock sl(lock); idx = view.candIdx; }
+        auto it = synthCache.find(idx);
+        if (it == synthCache.end()) {
+            AudioBuf s2;
+            it = synthCache.emplace(idx, resynthKick(c.shot, s2) ? std::move(s2) : AudioBuf()).first;
+        }
+        if (!it->second.empty()) { base = it->second; synthOk = true; }
+    }
     ShotParams sp;
     sp.clean = p.clean; sp.pan = p.pan; sp.attack = p.attack; sp.fadeIn = p.fadeIn; sp.fadeOut = p.fadeOut;
     sp.eq = e;
-    AudioBuf out = renderShot(c.shot, sp);
+    AudioBuf out = renderShot(base, sp);
     auto pb = std::make_shared<PlayBuf>();
     pb->l = out.l; pb->r = out.r; pb->sr = out.sr;
     {
@@ -301,6 +320,10 @@ void GravityProcessor::doRender() {
         view.candCount = (int)cands.size();
         view.confidence = c.confidence;
         view.hasShot = true;
+        view.single = c.single;
+        view.timeSec = c.timeSec;
+        view.synthApplied = synthOk;
+        view.shotMs = 1000.0 * (double)out.size() / out.sr;
         view.message = juce::String::fromUTF8(c.message.c_str());
         view.status = Status::Done;
         view.progress = 0.f;
@@ -357,6 +380,7 @@ void GravityProcessor::getStateInformation(juce::MemoryBlock& dest) {
     xml.setAttribute("type", soundType.load());
     xml.setAttribute("dark", dark.load());
     xml.setAttribute("hq", qualityMax.load());
+    xml.setAttribute("orig", useOriginal.load());
     xml.setAttribute("clean", p.clean); xml.setAttribute("pan", p.pan); xml.setAttribute("attack", p.attack);
     xml.setAttribute("fadeIn", p.fadeIn); xml.setAttribute("fadeOut", p.fadeOut);
     for (auto& b : getEq()) {
@@ -371,6 +395,7 @@ void GravityProcessor::setStateInformation(const void* data, int size) {
     soundType = xml->getIntAttribute("type", 4);
     dark = xml->getBoolAttribute("dark", false);
     qualityMax = xml->getBoolAttribute("hq", true);
+    useOriginal = xml->getBoolAttribute("orig", false);
     Params p;
     p.clean = (float)xml->getDoubleAttribute("clean", 0); p.pan = (float)xml->getDoubleAttribute("pan", 0.5);
     p.attack = (float)xml->getDoubleAttribute("attack", 0); p.fadeIn = (float)xml->getDoubleAttribute("fadeIn", 0);

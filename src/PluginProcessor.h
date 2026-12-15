@@ -1,6 +1,7 @@
 // Gravity - procesador del plugin (JUCE 8). Toda la logica de audio pesada vive en engine/ (C++ puro).
 #pragma once
 #include <atomic>
+#include <map>
 #include <memory>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -27,6 +28,8 @@ public:
         juce::String wavName, midiName;
         bool hasShot = false;
         bool playing = false;
+        bool single = false, synthApplied = false;   // golpe real suelto / bombo reconstruido
+        double timeSec = -1, shotMs = 0;
     };
 
     GravityProcessor();
@@ -61,6 +64,8 @@ public:
     void setType(int t);
     void setQualityMax(bool m) { qualityMax = m; }
     bool isQualityMax() const { return qualityMax; }
+    void setUseOriginal(bool o);
+    bool getUseOriginal() const { return useOriginal; }
     int getType() const { return soundType; }
     bool isDark() const { return dark; }
     void setDark(bool d) { dark = d; }
@@ -105,7 +110,8 @@ private:
     std::vector<gravity::EqBand> eq;
 
     std::atomic<int> soundType{4};
-    std::atomic<bool> qualityMax{true}, dark{false}, cancelFlag{false};
+    std::atomic<bool> qualityMax{true}, dark{false}, cancelFlag{false}, useOriginal{false};
+    std::map<int, gravity::AudioBuf> synthCache;      // solo el hilo de trabajo
     std::atomic<bool> jobLoad{false}, jobClone{false}, jobRender{false};
     juce::File pendingFile;
     juce::File exportDir, wavFile, midiFile;

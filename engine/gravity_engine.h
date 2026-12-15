@@ -84,12 +84,18 @@ struct CloneResult {
     int rootMidi = -1;          // solo bajo: nota detectada del one-shot
     float confidence = 0.f;     // 0..1
     int hitsFound = 0, hitsUsed = 0;
+    bool single = false;        // true: golpe real suelto de la cancion; false: apilado de varios
+    double timeSec = -1;        // segundo de la cancion donde esta el golpe (solo si single)
 };
 
 // Devuelve hasta maxCand candidatos ordenados por probabilidad (el primero es el mas probable).
 // Cuando la mezcla es densa el tipo puede confundirse: la interfaz deja elegir entre candidatos.
-std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quality q, int maxCand = 3, Progress cb = nullptr);
+std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quality q, int maxCand = 20, Progress cb = nullptr);
 CloneResult cloneOneShot(const Song& song, SoundType type, Quality q, Progress cb = nullptr);  // = el primer candidato
+
+// Reconstruye un bombo limpio (barrido de tono + caida + click) a partir del golpe extraido.
+// Devuelve false si el golpe no se parece a un bombo; en ese caso se usa el original.
+bool resynthKick(const AudioBuf& in, AudioBuf& out);
 
 // ---------------------------------------------------------------- Render
 struct EqBand {

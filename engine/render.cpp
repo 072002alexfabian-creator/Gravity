@@ -13,7 +13,7 @@ namespace gravity {
 // ------------------------------------------------------------------ CLEAN
 // Puerta espectral: resta del suelo de ruido propio del one-shot (percentil 20 por bin).
 static void spectralGate(std::vector<float>& x, float amount) {
-    const int N = 512, HOPS = 128, NB = N / 2 + 1;
+    const int N = 1024, HOPS = 256, NB = N / 2 + 1;
     const long n = (long)x.size();
     if (n < N) return;
     dsp::FFT fft(N);

@@ -150,6 +150,20 @@ int main(int argc, char** argv) {
             L[(size_t)i] += v; R[(size_t)i] += v;
         }
     }
+    if (!noPad) {  // melodia que se repite igual cada compas (caso dificil: el apilado no la cancela)
+        const double nf[4] = {370.0, 440.0, 330.0, 392.0};
+        for (int b = 0; b < bars; ++b)
+            for (int q = 0; q < 4; ++q) {
+                const long pos = (long)std::lround((b * 16 + q * 4) * stepSec * SR);
+                const long n = (long)(4 * stepSec * SR * 0.95);
+                for (long i = 0; i < n && pos + i < total; ++i) {
+                    const double tt = (double)i / SR;
+                    const double env = std::min(1.0, tt / 0.01) * (i > n - 800 ? (n - i) / 800.0 : 1.0);
+                    const float v = 0.10f * (float)((std::sin(2 * M_PI * nf[q] * tt) + 0.4 * std::sin(2 * M_PI * 2 * nf[q] * tt)) * env);
+                    L[(size_t)(pos + i)] += v; R[(size_t)(pos + i)] += v;
+                }
+            }
+    }
     float pk = 0;
     for (long i = 0; i < total; ++i) pk = std::max(pk, std::max(std::fabs(L[i]), std::fabs(R[i])));
     for (long i = 0; i < total; ++i) { L[i] *= 0.8f / pk; R[i] *= 0.8f / pk; }
@@ -181,7 +195,7 @@ int main(int argc, char** argv) {
     int fails = 0;
     for (auto& c : cases) {
         const auto t1 = std::chrono::steady_clock::now();
-        auto cands = cloneCandidates(S, c.t, Quality::Max, 3);
+        auto cands = cloneCandidates(S, c.t, Quality::Max, 20);
         const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
         std::printf("%-6s (%.2fs, %zu candidatos)\n", c.name, dt, cands.size());
         int bestRank = -1;
@@ -192,8 +206,28 @@ int main(int argc, char** argv) {
             int lag = 0;
             const int len = (int)std::min<size_t>(c.truth->size(), (size_t)(0.15 * SR));
             const double corr = bestCorr(*c.truth, m, len, (int)(0.004 * SR), &lag);
+            double resDb = 0;
+            {   // limpieza: energia del residuo (one-shot - original ajustado) sobre la duracion del original
+                const int ln = (int)std::min<size_t>(c.truth->size(), m.size());
+                double ab = 0, bb = 0;
+                for (int i = 0; i < ln; ++i) {
+                    const long j = i + lag;
+                    if (j < 0 || j >= (long)m.size()) continue;
+                    ab += (double)(*c.truth)[i] * m[(size_t)j]; bb += (double)(*c.truth)[i] * (*c.truth)[i];
+                }
+                const double g = ab / (bb + 1e-12);
+                double rs = 0, sg = 0;
+                for (int i = 0; i < (int)c.truth->size(); ++i) {
+                    const long j = i + lag;
+                    const double y = (j >= 0 && j < (long)m.size()) ? m[(size_t)j] : 0.0;
+                    const double d = y - g * (*c.truth)[i];
+                    rs += d * d; sg += g * g * (double)(*c.truth)[i] * (*c.truth)[i];
+                }
+                resDb = 10.0 * std::log10(rs / (sg + 1e-12) + 1e-12);
+            }
             std::set<int> got;
             for (auto& n : r.pattern) got.insert(n.step);
+            if (getenv("PATDBG")) { std::printf("      pasos:"); for (int g : got) std::printf(" %d", g); std::printf("\n"); }
             const int P = 16 * r.bars;
             double bestJ = 0;
             for (int sh = 0; sh < P; sh += 4) {  // el inicio de compas puede estar corrido uno o mas pulsos
@@ -203,10 +237,20 @@ int main(int argc, char** argv) {
                 for (int g : got) inter += (int)e.count(g);
                 bestJ = std::max(bestJ, (double)inter / (double)(got.size() + e.size() - inter));
             }
-            std::printf("   #%zu corr=%.3f | golpes %d usados %d | conf %.2f | %.0f ms | patron %d cmp similitud %.2f%s%s\n", k + 1, corr,
+            std::printf("   #%zu corr=%.3f resid=%.1fdB | golpes %d usados %d | conf %.2f | %.0f ms | patron %d cmp similitud %.2f%s%s\n", k + 1, corr, resDb,
                         r.hitsFound, r.hitsUsed, r.confidence, 1000.0 * r.shot.size() / SR, r.bars, bestJ,
                         c.t == SoundType::Bass ? (" | raiz " + noteName(r.rootMidi)).c_str() : "", r.message.empty() ? "" : (" | " + r.message).c_str());
             if (corr >= 0.8 && bestJ >= 0.8 && bestRank < 0) bestRank = (int)k + 1;
+            writeWav24(std::string("/tmp/gravity_test/") + c.name + "_c" + std::to_string(k + 1) + ".wav", r.shot);
+            if (c.t == SoundType::Kick) {
+                AudioBuf syn;
+                const auto ts = std::chrono::steady_clock::now();
+                const bool ok = resynthKick(r.shot, syn);
+                const double dts = std::chrono::duration<double>(std::chrono::steady_clock::now() - ts).count();
+                std::printf("      resintesis: %s (%.2fs, %.0f ms)\n", ok ? "ok" : "rechazada", dts, 1000.0 * syn.size() / SR);
+                if (ok) writeWav24(std::string("/tmp/gravity_test/") + c.name + "_c" + std::to_string(k + 1) + "_syn.wav", syn);
+            }
+            { ShotParams q; q.clean = 1.0f; q.fadeOut = 0.f; q.normalize = true; writeWav24(std::string("/tmp/gravity_test/") + c.name + "_c" + std::to_string(k + 1) + "_clean.wav", renderShot(r.shot, q)); }
             if (k == 0) {
                 writeWav24(std::string("/tmp/gravity_test/") + c.name + ".wav", r.shot);
                 writeMidi(std::string("/tmp/gravity_test/") + c.name + ".mid", r.pattern, r.bars, S.info.bpm, c.name);

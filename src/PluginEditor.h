@@ -19,7 +19,8 @@ public:
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
-    void filesDropped(const juce::StringArray& files, int, int) override;
+    void fileDropped(const juce::StringArray& files, int, int) override;
+
 private:
     using P = juce::Point<float>;
     using Rc = juce::Rectangle<float>;
@@ -56,7 +57,8 @@ private:
     static Rc rShotWell() { return {31, 319, 194, 58}; }
     static Rc rShotInner() { return {38, 326, 180, 44}; }
     static Rc rPlay() { return {103, 297, 18, 18}; }
-    static Rc rCand() { return {185, 298, 40, 16}; }
+    static Rc rCand() { return {169, 298, 56, 16}; }
+    static Rc rClean() { return {125, 298, 40, 16}; }
     static Rc rKnob(int i);
     Rc rKnobValue(int i) const;
     Rc rEqArrow() const;

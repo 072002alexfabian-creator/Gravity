@@ -8,7 +8,7 @@ option(GRAVITY_BUILD_TESTS  "Compilar el test del motor" ON)
 
 # ---- motor (C++ puro, sin JUCE) ----------------------------------------
 add_library(gravity_engine STATIC
-    engine/analysis.cpp engine/separate.cpp engine/extract.cpp engine/render.cpp)
+    engine/analysis.cpp engine/separate.cpp engine/extract.cpp engine/render.cpp engine/synth.cpp)
 target_include_directories(gravity_engine PUBLIC engine)
 if(MSVC)
     target_compile_options(gravity_engine PRIVATE /O2 /fp:precise /W3 /utf-8)
