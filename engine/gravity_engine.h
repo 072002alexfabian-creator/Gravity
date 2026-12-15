@@ -8,6 +8,16 @@
 namespace gravity {
 
 // ------------------------------------------------------------------ Audio
+// Metricas objetivas de un golpe ya renderizado (diagnostico de exportacion)
+struct ShotDiag {
+    double durMs = 0, peakDb = -200, rmsLowDb = -200, rmsMidDb = -200;   // graves 20-120 Hz, medios 300-3000 Hz (dB relativos a 1.0)
+    float first = 0, last = 0;                                          // primera y ultima muestra (canal izquierdo)
+    long nonFinite = 0, overOne = 0;                                    // NaN/Inf y muestras con |x| >= 1.0
+    bool startsAtZero = false, endsAtZero = false;                      // |muestra| < 0.002
+};
+struct AudioBuf;
+ShotDiag diagnoseShot(const AudioBuf& b);
+
 struct AudioBuf {
     int sr = 44100;
     std::vector<float> l, r;
@@ -132,7 +142,8 @@ struct ShotParams {
     bool normalize = true;   // pico a normDb
     float normDb = -0.5f;    // nivel de normalizacion por pico (dBFS)
     float fadeCurve = 0.5f;  // 0 = lineal, 0.5 = seno (por defecto), 1 = muy curvo (exponencial)
-    bool tailClean = true;   // recorta restos (melodias, platos, ambiente) que aparecen despues de que el golpe decae
+    bool tailClean = true;
+    float maxDecayDbPerMs = 0.15f;   // el golpe no puede decaer mas lento que esto (0.15 dB/ms = -60 dB en 400 ms)   // recorta restos (melodias, platos, ambiente) que aparecen despues de que el golpe decae
     bool zeroCross = true;   // el inicio se ajusta al cruce por cero mas cercano (sin clic)
 };
 

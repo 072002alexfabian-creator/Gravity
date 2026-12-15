@@ -80,6 +80,43 @@ static void transientBoost(std::vector<float>& x, float amount, int sr) {
 
 // Cola: se busca el punto donde el golpe termino de decaer. Si despues de ese minimo la energia vuelve a subir (otra nota, un plato,
 // la reverberacion de otro instrumento) se corta ahi; tambien se corta donde la cola cae 70 dB bajo el pico. Devuelve la longitud util.
+// Un golpe solo puede decaer: despues del pico la envolvente no puede subir ni quedarse plana.
+// Lo que sostiene el nivel (melodia, bajo, voz, ambiente) se atenua hasta la curva de decaimiento maxima.
+static void enforceDecay(AudioBuf& a, float dbPerMs) {
+    const size_t n = a.size();
+    const size_t W = std::max<size_t>(16, (size_t)(0.0025 * a.sr));
+    if (n < 6 * W || dbPerMs <= 0.f) return;
+    const size_t m = n / W;
+    std::vector<float> env(m);
+    for (size_t k = 0; k < m; ++k) {
+        double e = 0;
+        for (size_t i = 0; i < W; ++i) { const float v = 0.5f * (a.l[k * W + i] + a.r[k * W + i]); e += (double)v * v; }
+        env[k] = (float)std::sqrt(e / (double)W) + 1e-9f;
+    }
+    size_t ip = 0;
+    for (size_t k = 0; k < m; ++k) if (env[k] > env[ip]) ip = k;
+    std::vector<float> g(m, 1.f);
+    float runMin = env[ip];
+    const double wMs = 1000.0 * (double)W / a.sr;
+    for (size_t k = ip + 1; k < m; ++k) {
+        runMin = std::min(runMin, env[k]);
+        const double allowedDb = -(double)dbPerMs * wMs * (double)(k - ip);
+        const float allowed = env[ip] * (float)std::pow(10.0, allowedDb / 20.0);
+        const float target = std::min(runMin, allowed);
+        g[k] = std::min(1.f, target / env[k]);
+    }
+    // ganancia suavizada entre centros de ventana (sin saltos audibles)
+    for (size_t i = 0; i < n; ++i) {
+        const double pos = ((double)i - 0.5 * W) / (double)W;
+        const size_t k0 = (size_t)std::max(0.0, std::floor(pos));
+        const size_t k1 = std::min(m - 1, k0 + 1);
+        const float f = (float)std::max(0.0, std::min(1.0, pos - (double)k0));
+        const float gg = g[std::min(m - 1, k0)] * (1.f - f) + g[k1] * f;
+        a.l[i] *= gg;
+        a.r[i] *= gg;
+    }
+}
+
 static size_t tailLength(const AudioBuf& a) {
     const size_t n = a.size();
     const size_t W = std::max<size_t>(32, (size_t)(0.005 * a.sr));
@@ -118,6 +155,7 @@ AudioBuf renderShot(const AudioBuf& base, const ShotParams& p) {
         for (auto& v : *ch) v = (float)(v - mean);
     }
     if (p.tailClean) {
+        enforceDecay(o, p.maxDecayDbPerMs);
         size_t len = tailLength(o);
         if (len < n) {   // el final tambien cae en un cruce por cero (hasta 2 ms antes)
             const size_t back = std::min<size_t>(len, (size_t)(0.002 * o.sr));
@@ -369,4 +407,46 @@ bool writeMidiMulti(const std::string& path, const std::vector<MidiTrack>& track
     return (bool)o;
 }
 
+}  // namespace gravity
+
+namespace gravity {
+ShotDiag diagnoseShot(const AudioBuf& b) {
+    ShotDiag d;
+    const size_t n = b.size();
+    if (n == 0) return d;
+    d.durMs = 1000.0 * (double)n / std::max(1, b.sr);
+    float pk = 0.f;
+    std::vector<float> m(n);
+    for (size_t i = 0; i < n; ++i) {
+        const float l = b.l[i], r = i < b.r.size() ? b.r[i] : l;
+        if (!std::isfinite(l) || !std::isfinite(r)) { ++d.nonFinite; m[i] = 0.f; continue; }
+        pk = std::max(pk, std::max(std::fabs(l), std::fabs(r)));
+        if (std::fabs(l) >= 1.f || std::fabs(r) >= 1.f) ++d.overOne;
+        m[i] = 0.5f * (l + r);
+    }
+    d.peakDb = pk > 1e-9f ? 20.0 * std::log10((double)pk) : -200.0;
+    d.first = b.l[0];
+    d.last = b.l[n - 1];
+    d.startsAtZero = std::fabs(d.first) < 0.002f;
+    d.endsAtZero = std::fabs(d.last) < 0.002f;
+    // energia por banda con una FFT unica (relleno a potencia de dos)
+    size_t N = 1024;
+    while (N < n) N <<= 1;
+    std::vector<dsp::cpx> x(N, dsp::cpx(0.f, 0.f));
+    for (size_t i = 0; i < n; ++i) x[i] = dsp::cpx(m[i], 0.f);
+    dsp::FFT fft((int)N);
+    fft.forward(x.data());
+    double eLow = 0, eMid = 0;
+    const double hz = (double)b.sr / (double)N;
+    for (size_t k = 1; k < N / 2; ++k) {
+        const double f = (double)k * hz, p = std::norm(x[k]);
+        if (f >= 20 && f < 120) eLow += p;
+        else if (f >= 300 && f < 3000) eMid += p;
+    }
+    // RMS equivalente en el dominio del tiempo (Parseval): sqrt(2*E / N / n)
+    auto toDb = [&](double e) { const double rms = std::sqrt(2.0 * e / (double)N / (double)n); return rms > 1e-12 ? 20.0 * std::log10(rms) : -200.0; };
+    d.rmsLowDb = toDb(eLow);
+    d.rmsMidDb = toDb(eMid);
+    return d;
+}
 }  // namespace gravity

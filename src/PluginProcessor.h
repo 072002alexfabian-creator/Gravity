@@ -109,6 +109,7 @@ private:
     void writeReport(const std::vector<gravity::CloneResult>& res, bool ai);
     void fillShotPeaks(const gravity::AudioBuf& b);
     void writeExports();
+    void writeDiagnostic(const gravity::AudioBuf& shot, const char* typeName, const juce::String& file);
 
     mutable juce::CriticalSection lock;
     View view;
@@ -128,7 +129,7 @@ private:
     std::vector<gravity::EqBand> eq;
 
     std::atomic<int> soundType{0};
-    std::atomic<bool> qualityMax{true}, dark{false}, cancelFlag{false}, useOriginal{true}, useAi{false};   // por defecto se usa el sonido REAL de la cancion (el sintetico suena a otra bateria)   // la IA es opcional (descarga 316 MB y es lenta en CPU)
+    std::atomic<bool> qualityMax{true}, dark{false}, cancelFlag{false}, useOriginal{true}, useAi{true};   // por defecto se usa el sonido REAL de la cancion (el sintetico suena a otra bateria)   // la IA es opcional (descarga 316 MB y es lenta en CPU)
     std::map<int, gravity::AudioBuf> bleedCache[4];      // golpe limpiado por la etapa 2 (vacio = no se pudo)
     std::map<int, gravity::AudioBuf> synthCache[4];      // por sonido y candidato (hilo de trabajo)
     std::map<int, std::pair<bool, gravity::SongMidi>> midiCache[4];   // MIDI de toda la cancion por sonido y candidato (hilo de trabajo)

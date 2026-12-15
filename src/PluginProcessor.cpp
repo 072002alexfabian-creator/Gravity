@@ -293,6 +293,8 @@ void GravityProcessor::doClone() {
     float base = 0.f;                                   // la IA ocupa la primera parte de la barra
     juce::String aiNote;
     bool aiOk = false;
+    if (useAi.load() && !AiDrums::runtimeAvailable())
+        aiNote = juce::String::fromUTF8("IA activada pero falta onnxruntime.dll junto al plugin: se usó el método clásico (puede quedar música de fondo en los golpes). ");
     if (wantAi) {
         if (!drumsFull && !drumsSong) {
             // la IA solo trabaja sobre el tramo analizado (maximo 60 s): es lo que hace falta para clonar y evita esperas largas
@@ -542,6 +544,33 @@ static juce::String safeName(const juce::String& s) {
     return o;
 }
 
+// Diagnostico del golpe exportado: 5 metricas en Documentos\Gravity_diagnostico.txt (se agrega una linea por exportacion)
+void GravityProcessor::writeDiagnostic(const AudioBuf& shot, const char* typeName, const juce::String& file) {
+    const auto d = gravity::diagnoseShot(shot);
+    bool aiRan, aiAvail, bleedAvail;
+    juce::String msg;
+    {
+        const juce::ScopedLock sl(lock);
+        aiRan = view.aiUsed;
+        msg = view.message;
+    }
+    aiAvail = AiDrums::runtimeAvailable();
+    bleedAvail = AiDrums::deBleedAvailable();
+    auto f1 = [](double v) { return juce::String(v, 1); };
+    juce::String r;
+    r << juce::Time::getCurrentTime().toString(true, true) << " | " << typeName << " | " << file << "\n";
+    r << "  1) separacion ONNX: runtime " << (aiAvail ? "presente" : "AUSENTE") << ", drums por IA en esta cancion: " << (aiRan ? "SI (corrio)" : "NO (se uso el metodo clasico sobre la mezcla)")
+      << ", limpieza etapa 2: " << (bleedAvail ? "modelo presente" : "sin modelo") << "\n";
+    r << "  2) duracion: " << f1(d.durMs) << " ms\n";
+    r << "  3) pico: " << f1(d.peakDb) << " dBFS | muestras >=1.0: " << (juce::int64)d.overOne << " | NaN/Inf: " << (juce::int64)d.nonFinite << "\n";
+    r << "  4) RMS graves 20-120 Hz: " << f1(d.rmsLowDb) << " dB | medios 300-3000 Hz: " << f1(d.rmsMidDb) << " dB | graves-medios: " << f1(d.rmsLowDb - d.rmsMidDb) << " dB\n";
+    r << "  5) primera muestra: " << juce::String((double)d.first, 5) << (d.startsAtZero ? " (en cero)" : " (FUERA DE CERO: posible clic)")
+      << " | ultima: " << juce::String((double)d.last, 5) << (d.endsAtZero ? " (en cero)" : " (FUERA DE CERO: posible clic)") << "\n";
+    r << "  aviso: " << msg << "\n";
+    auto log = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("Gravity_diagnostico.txt");
+    log.appendText(r);
+}
+
 void GravityProcessor::writeExports() {
     static const char* names[] = {"KICK", "SNARE", "CLAP", "HIHAT", "BAJO"};
     AudioBuf out;
@@ -586,6 +615,7 @@ void GravityProcessor::writeExports() {
         mid = exportDir.getChildFile(base + ".mid");
         writeMidi(mid.getFullPathName().toStdString(), pat, bars, bpm, base.toStdString());
     }
+    writeDiagnostic(out, names[type], wav.getFileName());
     {
         const juce::ScopedLock sl(lock);
         wavFile = wav;
@@ -617,7 +647,7 @@ void GravityProcessor::setStateInformation(const void* data, int size) {
     if (!xml || !xml->hasTagName("GravityState")) return;
     soundType = std::min(3, std::max(0, xml->getIntAttribute("type", 0)));
     activeType = soundType.load();
-    useAi = xml->getBoolAttribute("ai", false);
+    useAi = xml->getBoolAttribute("ai", true);
     dark = xml->getBoolAttribute("dark", false);
     qualityMax = xml->getBoolAttribute("hq", true);
     useOriginal = xml->getBoolAttribute("orig", true);

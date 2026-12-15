@@ -82,3 +82,12 @@ Revisa la licencia de cada peso antes de distribuirlo.
 ## Fase 10 — acabado del motor
 - `renderShot`: elimina NaN/Inf y la componente continua, recorta la cola (si despues del decaimiento la energia vuelve a subir, se corta ahi, o a -70 dB), cierra en un cruce por cero, inicio sin clic (cruce por cero o fade de 1.5 ms), fades con curvatura (`fadeCurve`) y normalizacion por pico (`normDb`).
 - Etapa 2 opcional (`AiDrums::deBleed`): si existe `gravity_debleed.onnx` (junto al plugin, en `%APPDATA%\Gravity\models` o `%ProgramData%\Gravity\Models`) con el contrato descrito en `AiDrums.h` (entrada `mag` / salida `mask`, STFT 4096/1024), se aplica a cada golpe. Si no existe, el pie de la ventana lo avisa: no se finge limpieza.
+
+## Fase 11 — diagnostico de exportacion
+Cada vez que se exporta un golpe, el plugin agrega al archivo `Documentos\Gravity_diagnostico.txt`: (1) si el runtime/modelo ONNX estuvo presente y si los drums se separaron por IA, (2) duracion en ms, (3) pico en dBFS y muestras >= 1.0 o NaN/Inf, (4) RMS de graves 20-120 Hz vs medios 300-3000 Hz, (5) primera y ultima muestra (si empiezan/terminan en cero). Implementado en `engine/render.cpp::diagnoseShot` y `GravityProcessor::writeDiagnostic`.
+
+## Fase 12 — compuerta de decaimiento
+`renderShot` ahora obliga a que la envolvente despues del pico solo decaiga (`enforceDecay`, `ShotParams::maxDecayDbPerMs` = 0.15 dB/ms). Lo que mantiene el nivel (musica de fondo, bajo, voz) se atenua; en una prueba con un kick sobre un pad sostenido, el pad bajo de -13 dB a -34 dB a los 200 ms. No sustituye a la separacion por IA.
+
+## Fase 13
+La IA (separacion de la bateria) queda activada por defecto. Si `onnxruntime.dll` no esta junto al plugin, el aviso lo dice explicitamente y se usa el metodo clasico.
