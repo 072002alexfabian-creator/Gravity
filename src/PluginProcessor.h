@@ -1,0 +1,123 @@
+// Gravity - procesador del plugin (JUCE 8). Toda la logica de audio pesada vive en engine/ (C++ puro).
+#pragma once
+#include <atomic>
+#include <memory>
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include "../engine/gravity_engine.h"
+
+class GravityProcessor : public juce::AudioProcessor {
+public:
+    enum class Status { Idle, Analyzing, Ready, Cloning, Done, Error };
+
+    // Copia de lo que la interfaz necesita para dibujar (se lee bajo bloqueo).
+    struct View {
+        Status status = Status::Idle;
+        float progress = 0.f;
+        juce::String songName, message, keyText;
+        double bpm = 0;
+        std::vector<float> songPeaks;             // 300 columnas, 0..1
+        double regionSeconds = 0, gridOffset = 0;
+        int barPhase = 0;
+        std::vector<float> shotPeaks;             // 180 columnas con signo (-1..1), una linea tipo dibujo
+        std::vector<gravity::Note> pattern;
+        int bars = 1, rootMidi = -1;
+        int candCount = 0, candIdx = 0;
+        float confidence = 0.f;
+        juce::String wavName, midiName;
+        bool hasShot = false;
+        bool playing = false;
+    };
+
+    GravityProcessor();
+    ~GravityProcessor() override;
+
+    // ---- AudioProcessor
+    const juce::String getName() const override { return "Gravity"; }
+    void prepareToPlay(double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported(const BusesLayout& l) const override;
+    void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 2.0; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram(int) override {}
+    const juce::String getProgramName(int) override { return {}; }
+    void changeProgramName(int, const juce::String&) override {}
+    void getStateInformation(juce::MemoryBlock&) override;
+    void setStateInformation(const void*, int) override;
+
+    // ---- acciones de la interfaz (hilo de mensajes)
+    void loadSong(const juce::File& f);
+    void startClone();
+    void cancelWork() { cancelFlag = true; }
+    void selectCandidate(int idx);
+    void triggerPreview(bool on);
+    void setType(int t);
+    void setQualityMax(bool m) { qualityMax = m; }
+    bool isQualityMax() const { return qualityMax; }
+    int getType() const { return soundType; }
+    bool isDark() const { return dark; }
+    void setDark(bool d) { dark = d; }
+    juce::File getWavFile() const;
+    juce::File getMidiFile() const;
+
+    // parametros del one-shot (0..1 salvo EQ). Cada cambio re-renderiza en el hilo de trabajo.
+    struct Params { float clean = 0.f, pan = 0.5f, attack = 0.f, fadeIn = 0.f, fadeOut = 0.12f; };
+    Params getParams() const;
+    void setParams(const Params& p);
+    std::vector<gravity::EqBand> getEq() const;
+    void setEq(const std::vector<gravity::EqBand>& e);
+
+    View getView() const;
+    std::function<void()> onViewChanged;  // se llama en el hilo de mensajes
+
+private:
+    struct PlayBuf { std::vector<float> l, r; double sr = 44100; };
+    struct Voice { bool on = false; double pos = 0; double inc = 1; float gain = 1; int note = 60; };
+
+    class Worker;
+    friend class Worker;
+    std::unique_ptr<Worker> worker;
+
+    // trabajos
+    void doLoad(const juce::File& f);
+    void doClone();
+    void doRender();
+    void publish();                       // avisa a la interfaz
+    bool progressCb(Status s, float v);
+    void setStatus(Status s, const juce::String& msg = {});
+    void fillShotPeaks(const gravity::AudioBuf& b);
+    void writeExports();
+
+    mutable juce::CriticalSection lock;
+    View view;
+    std::shared_ptr<gravity::Song> song;                 // solo lo toca el hilo de trabajo
+    std::vector<gravity::CloneResult> cands;             // bajo lock
+    std::shared_ptr<const PlayBuf> playBuf;              // bajo lock
+    gravity::AudioBuf renderedShot;
+    Params params;
+    std::vector<gravity::EqBand> eq;
+
+    std::atomic<int> soundType{4};
+    std::atomic<bool> qualityMax{true}, dark{false}, cancelFlag{false};
+    std::atomic<bool> jobLoad{false}, jobClone{false}, jobRender{false};
+    juce::File pendingFile;
+    juce::File exportDir, wavFile, midiFile;
+
+    // audio (hilo de audio)
+    static constexpr int kVoices = 8;
+    Voice voices[kVoices];
+    double hostSr = 44100;
+    std::atomic<bool> playingFlag{false};
+    std::shared_ptr<int> lifeToken = std::make_shared<int>(0);
+    std::atomic<int> previewReq{0};   // 0 nada, 1 disparar, 2 parar
+    int previewVoice = -1;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GravityProcessor)
+};

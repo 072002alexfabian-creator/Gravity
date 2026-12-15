@@ -1,0 +1,50 @@
+# Gravity (VST3 para Windows) — Fase 1
+
+Plugin que lee una canción (MP3, FLAC o WAV), detecta tempo y escala, y clona **un one-shot** de KICK, SNARE, CLAP, HI-HAT o BAJO con su patrón MIDI. Los dos se arrastran al Channel Rack o a la playlist de FL Studio (o a cualquier DAW).
+
+> **Estado honesto.** El motor de análisis y clonado (`engine/`) se compiló y probó en Linux con una canción sintética. La parte JUCE (`src/`: procesador, interfaz, arrastrar y soltar) **no se ha compilado todavía**: en el entorno donde se escribió no hay JUCE ni Windows. Es normal que el primer build de GitHub Actions pida arreglos pequeños. Nada de esto se ha probado dentro de un DAW real.
+
+## Cómo compilar (sin instalar nada en tu PC)
+1. Crea un repositorio en GitHub y sube esta carpeta.
+2. Pestaña **Actions** → workflow `build` → espera a que termine.
+3. Descarga el artefacto `Gravity-VST3-Windows` y copia `Gravity.vst3` a `C:\Program Files\Common Files\VST3\`.
+4. En FL Studio: Options → Manage plugins → Find plugins.
+
+Para compilar en local: Visual Studio 2022 + CMake, `cmake -S . -B build && cmake --build build --config Release --target Gravity_VST3`. JUCE se descarga solo (versión `8.0.8`; se cambia con `-DGRAVITY_JUCE_TAG=...`).
+
+Fuentes graffiti (Titan One, Lilita One): el workflow las descarga de `google/fonts`. Si no están en `assets/fonts/TitanOne.ttf` y `LilitaOne.ttf`, el plugin usa una fuente del sistema.
+
+## Uso
+1. Suelta la canción sobre la onda (o haz clic en la onda para elegir el archivo). Se analiza una región de 45 s (RÁPIDA) o 120 s (MAX) con más actividad.
+2. Elige el tipo de sonido y pulsa **CLONAR**.
+3. En ONE-SHOT aparece `1/3`: son los **candidatos** ordenados por probabilidad. Si el primero no es el sonido que buscas, haz clic para ver el siguiente.
+4. Ajusta CLEAN, PAN, ATTACK, fades (puntos lima sobre la onda) y el EQ de 8 bandas (flecha bajo PAN). Clic en el número de una perilla para escribir el valor; doble clic restablece.
+5. Arrastra el **one-shot** (la onda) o el **patrón** (la pastilla MIDI) al DAW. Los archivos quedan en `%TEMP%\Gravity\` (WAV 24-bit, MIDI).
+6. El plugin también suena: toca cualquier nota MIDI (el bajo se transpone respecto a su nota raíz; la batería no cambia de tono).
+
+## Convenciones del MIDI
+- Batería: todo en la nota 60 (C5 en FL Studio), que dispara el sample sin cambiar el tono.
+- Bajo: la nota 60 es el tono original del one-shot; el resto se escribe relativo a esa raíz (el nombre del archivo incluye la nota raíz).
+- Formato MIDI 0, 480 ppq, con tempo y compás. El patrón dura 1, 2 o 4 compases según lo que se repita.
+
+## Cómo funciona el motor (clásico, sin IA)
+HPSS (Fitzgerald) en trozos de 12 s → tempo por flujo espectral + autocorrelación + peine → tonalidad (cromagrama + perfiles de Krumhansl-Kessler) sobre la parte armónica → detección de golpes por banda → agrupación por parecido espectral → alineado a nivel de muestra → **apilado con media recortada** (cancela lo que no se repite en cada golpe) → recorte de cola, filtro pasa-altos de fase cero, fades → normalizado a −0,5 dBFS. El bajo usa YIN sobre la parte armónica.
+
+## Limitaciones conocidas
+- **No hay garantía de “idéntico”** en mezclas completas: lo que suena a la vez que el golpe (voces, sintetizadores, otro bombo en capa) no se puede separar perfectamente sin modelos neuronales.
+- En la prueba sintética (128 BPM, 16 compases): tempo exacto (127,99); **bombo, aplauso y hi-hat** aparecen entre los candidatos con correlación >0,9 con el sonido original; **snare y bajo no** (el snare se confunde con el aplauso y con restos del bombo; el bajo da el tono raíz correcto pero la forma de onda no coincide). La escala salió F# MAYOR en vez de F# MENOR (relativa/ambigua). Con música real no hay números todavía.
+- El inicio de compás es ambiguo entre pulso 1 y 3 en muchas canciones; el patrón puede salir desplazado.
+- Sin cola de reverb ni capas largas: el one-shot es el golpe, no el “sample de librería” limpio de una producción.
+- Los controles no están expuestos como parámetros automatizables del DAW. Se guardan en el proyecto (tipo, skin, CLEAN/PAN/ATTACK, fades, EQ) pero **no** la canción: hay que volver a soltarla.
+- No es un conversor de formatos: .m4a/.aac no están soportados.
+
+## Fase 2 (separación con IA, no incluida)
+Para acercarse a “idéntico” en mezclas densas, el siguiente paso es separar con modelos ONNX antes de apilar:
+- Stems: BS-RoFormer o HTDemucs (estado del arte). Ojo con las licencias de los **pesos** (algunos son CC-BY-NC-SA: no sirven para vender el plugin).
+- Batería: DrumSep (MIT, ~335 MB) o LarsNet (código MIT, pesos con licencia restrictiva).
+- Tempo/pulsos: Beat This! (ONNX ~80 MB). Bajo/notas: Basic Pitch (Apache-2.0).
+- Ejecución: ONNX Runtime en un hilo aparte; el resto del flujo (clustering, apilado, render) no cambia: solo se sustituye `separateHPSS` por los stems del modelo.
+Revisa la licencia de cada peso antes de distribuirlo.
+
+## Estructura
+`engine/` motor C++17 sin dependencias · `tests/engine_test.cpp` canción sintética y comprobaciones · `src/` procesador e interfaz JUCE · `CMakeLists.txt` · `.github/workflows/build.yml`.

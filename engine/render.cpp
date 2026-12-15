@@ -1,0 +1,247 @@
+// Gravity engine - render del one-shot (clean, attack, EQ, pan, fades) y archivos WAV/MIDI.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+
+#include "dsp.h"
+#include "internal.h"
+
+namespace gravity {
+
+// ------------------------------------------------------------------ CLEAN
+// Puerta espectral: resta del suelo de ruido propio del one-shot (percentil 20 por bin).
+static void spectralGate(std::vector<float>& x, float amount) {
+    const int N = 512, HOPS = 128, NB = N / 2 + 1;
+    const long n = (long)x.size();
+    if (n < N) return;
+    dsp::FFT fft(N);
+    const auto win = dsp::hannWindow(N);
+    const long kFirst = -(N / HOPS - 1), kLast = (n - 1) / HOPS;
+    const long F = kLast - kFirst + 1;
+    std::vector<dsp::cpx> spec((size_t)F * NB);
+    std::vector<dsp::cpx> buf(N);
+    for (long f = 0; f < F; ++f) {
+        const long pos0 = (kFirst + f) * HOPS;
+        for (int i = 0; i < N; ++i) {
+            const long p = pos0 + i;
+            buf[i] = dsp::cpx((p >= 0 && p < n) ? x[(size_t)p] * win[i] : 0.f, 0.f);
+        }
+        fft.forward(buf.data());
+        for (int b = 0; b < NB; ++b) spec[(size_t)f * NB + b] = buf[b];
+    }
+    std::vector<float> floorB(NB), col((size_t)F);
+    for (int b = 0; b < NB; ++b) {
+        for (long f = 0; f < F; ++f) col[(size_t)f] = std::abs(spec[(size_t)f * NB + b]);
+        floorB[b] = dsp::percentile(col, 0.20);
+    }
+    const float k = 1.0f + 5.0f * amount;
+    std::vector<float> out((size_t)n, 0.f), sumsq((size_t)n, 0.f);
+    for (long f = 0; f < F; ++f) {
+        const long pos0 = (kFirst + f) * HOPS;
+        for (int b = 0; b < NB; ++b) {
+            dsp::cpx v = spec[(size_t)f * NB + b];
+            const float m = std::abs(v);
+            const float thr = k * floorB[b];
+            const float g = m > 1e-12f ? std::max(0.f, m - thr) / m : 0.f;
+            buf[b] = v * g;
+        }
+        buf[0] = dsp::cpx(buf[0].real(), 0.f);
+        buf[N / 2] = dsp::cpx(buf[N / 2].real(), 0.f);
+        for (int b = 1; b < N / 2; ++b) buf[N - b] = std::conj(buf[b]);
+        fft.inverse(buf.data());
+        for (int i = 0; i < N; ++i) {
+            const long p = pos0 + i;
+            if (p < 0 || p >= n) continue;
+            out[(size_t)p] += buf[i].real() * win[i];
+            sumsq[(size_t)p] += win[i] * win[i];
+        }
+    }
+    for (long i = 0; i < n; ++i) x[(size_t)i] = sumsq[(size_t)i] > 1e-6f ? out[(size_t)i] / sumsq[(size_t)i] : 0.f;
+}
+
+// ----------------------------------------------------------------- ATTACK
+static void transientBoost(std::vector<float>& x, float amount, int sr) {
+    auto coef = [&](double ms) { return std::exp(-1.0 / (ms * 0.001 * sr)); };
+    const double fa = coef(1.0), fr = coef(8.0), sa = coef(15.0), sr_ = coef(60.0);
+    double ef = 0, es = 0;
+    float peak = 1e-6f;
+    for (float v : x) peak = std::max(peak, std::fabs(v));
+    for (auto& v : x) {
+        const double a = std::fabs(v);
+        ef = a > ef ? fa * ef + (1 - fa) * a : fr * ef + (1 - fr) * a;
+        es = a > es ? sa * es + (1 - sa) * a : sr_ * es + (1 - sr_) * a;
+        const double d = std::max(0.0, ef - es) / (es + 0.02 * peak);
+        const double g = std::min(4.0, 1.0 + amount * 1.6 * std::min(d, 1.5));
+        v = (float)(v * g);
+    }
+}
+
+AudioBuf renderShot(const AudioBuf& base, const ShotParams& p) {
+    AudioBuf o = base;
+    const size_t n = o.size();
+    if (!n) return o;
+    if (o.r.size() != n) o.r = o.l;
+
+    if (p.clean > 0.001f) {
+        spectralGate(o.l, p.clean);
+        spectralGate(o.r, p.clean);
+    }
+    if (p.attack > 0.001f) {
+        transientBoost(o.l, p.attack, o.sr);
+        transientBoost(o.r, p.attack, o.sr);
+    }
+    // EQ (hasta 8 bandas)
+    const size_t nb = std::min<size_t>(8, p.eq.size());
+    for (size_t i = 0; i < nb; ++i) {
+        const EqBand& b = p.eq[i];
+        if ((b.type == 0 || b.type == 1 || b.type == 2) && std::fabs(b.gainDb) < 0.05f) continue;
+        dsp::Biquad bq = dsp::Biquad::design(b.type, o.sr, b.freq, b.gainDb, b.q);
+        dsp::filterForward(o.l, bq);
+        dsp::filterForward(o.r, bq);
+    }
+    // PAN (potencia constante, centro = ganancia 1)
+    {
+        const double th = std::min(1.0, std::max(0.0, (double)p.pan)) * dsp::kPi / 2.0;
+        const float gl = (float)(std::cos(th) * std::sqrt(2.0)), gr = (float)(std::sin(th) * std::sqrt(2.0));
+        for (size_t i = 0; i < n; ++i) { o.l[i] *= gl; o.r[i] *= gr; }
+    }
+    // FADES (+ micro-fades de seguridad contra clics)
+    {
+        const long fi = std::max<long>(16, (long)std::lround(std::min(0.5f, std::max(0.f, p.fadeIn)) * n));
+        const long fo = std::max<long>(128, (long)std::lround(std::min(1.0f, std::max(0.f, p.fadeOut)) * n));
+        for (long i = 0; i < std::min<long>(fi, (long)n); ++i) {
+            const float g = (float)std::sin(dsp::kPi / 2.0 * (double)i / fi);
+            o.l[(size_t)i] *= g; o.r[(size_t)i] *= g;
+        }
+        for (long i = 0; i < std::min<long>(fo, (long)n); ++i) {
+            const size_t idx = n - 1 - (size_t)i;
+            const float g = (float)std::sin(dsp::kPi / 2.0 * (double)i / fo);
+            o.l[idx] *= g; o.r[idx] *= g;
+        }
+    }
+    if (p.normalize) {
+        float pk = 1e-9f;
+        for (size_t i = 0; i < n; ++i) pk = std::max(pk, std::max(std::fabs(o.l[i]), std::fabs(o.r[i])));
+        const float g = 0.944f / pk;  // -0.5 dBFS
+        for (size_t i = 0; i < n; ++i) { o.l[i] *= g; o.r[i] *= g; }
+    }
+    return o;
+}
+
+// -------------------------------------------------------------------- WAV
+static void put32(std::vector<uint8_t>& v, uint32_t x) { for (int i = 0; i < 4; ++i) v.push_back((uint8_t)(x >> (8 * i))); }
+static void put16(std::vector<uint8_t>& v, uint16_t x) { v.push_back((uint8_t)x); v.push_back((uint8_t)(x >> 8)); }
+
+bool writeWav24(const std::string& path, const AudioBuf& a) {
+    if (a.empty()) return false;
+    const uint32_t n = (uint32_t)a.size(), dataBytes = n * 2 * 3;
+    std::vector<uint8_t> v;
+    v.reserve(44 + dataBytes);
+    v.insert(v.end(), {'R', 'I', 'F', 'F'});
+    put32(v, 36 + dataBytes);
+    v.insert(v.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+    put32(v, 16); put16(v, 1); put16(v, 2);
+    put32(v, (uint32_t)a.sr); put32(v, (uint32_t)a.sr * 2 * 3);
+    put16(v, 6); put16(v, 24);
+    v.insert(v.end(), {'d', 'a', 't', 'a'});
+    put32(v, dataBytes);
+    auto s24 = [&](float x) {
+        const double c = std::min(1.0, std::max(-1.0, (double)x));
+        int32_t q = (int32_t)std::lround(c * 8388607.0);
+        v.push_back((uint8_t)(q & 0xFF)); v.push_back((uint8_t)((q >> 8) & 0xFF)); v.push_back((uint8_t)((q >> 16) & 0xFF));
+    };
+    for (uint32_t i = 0; i < n; ++i) { s24(a.l[i]); s24(i < a.r.size() ? a.r[i] : a.l[i]); }
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write((const char*)v.data(), (std::streamsize)v.size());
+    return (bool)f;
+}
+
+bool readWav(const std::string& path, AudioBuf& out) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (d.size() < 44 || std::memcmp(d.data(), "RIFF", 4) != 0) return false;
+    auto u16 = [&](size_t o) { return (uint16_t)(d[o] | (d[o + 1] << 8)); };
+    auto u32 = [&](size_t o) { return (uint32_t)(d[o] | (d[o + 1] << 8) | (d[o + 2] << 16) | ((uint32_t)d[o + 3] << 24)); };
+    size_t pos = 12;
+    int fmt = 0, ch = 0, bits = 0, sr = 0;
+    while (pos + 8 <= d.size()) {
+        const uint32_t sz = u32(pos + 4);
+        if (std::memcmp(&d[pos], "fmt ", 4) == 0) {
+            fmt = u16(pos + 8); ch = u16(pos + 10); sr = (int)u32(pos + 12); bits = u16(pos + 22);
+        } else if (std::memcmp(&d[pos], "data", 4) == 0) {
+            if (ch < 1 || ch > 2) return false;
+            const size_t bytes = std::min<size_t>(sz, d.size() - pos - 8), bps = bits / 8;
+            const size_t n = bytes / (bps * ch);
+            out.sr = sr; out.resize(n);
+            const uint8_t* p = &d[pos + 8];
+            for (size_t i = 0; i < n; ++i)
+                for (int c = 0; c < ch; ++c) {
+                    const uint8_t* q = p + (i * ch + c) * bps;
+                    float v = 0;
+                    if (fmt == 3 && bits == 32) { float t; std::memcpy(&t, q, 4); v = t; }
+                    else if (bits == 16) v = (int16_t)(q[0] | (q[1] << 8)) / 32768.f;
+                    else if (bits == 24) { int32_t t = (q[0] << 8) | (q[1] << 16) | ((int32_t)q[2] << 24); v = (t >> 8) / 8388608.f; }
+                    else if (bits == 32) { int32_t t = (int32_t)(q[0] | (q[1] << 8) | (q[2] << 16) | ((uint32_t)q[3] << 24)); v = t / 2147483648.f; }
+                    else return false;
+                    (c == 0 ? out.l : out.r)[i] = v;
+                    if (ch == 1) out.r[i] = v;
+                }
+            return true;
+        }
+        pos += 8 + sz + (sz & 1);
+    }
+    return false;
+}
+
+// ------------------------------------------------------------------- MIDI
+static void vlq(std::vector<uint8_t>& v, uint32_t x) {
+    uint8_t b[5]; int n = 0;
+    b[n++] = x & 0x7F;
+    while (x >>= 7) b[n++] = (uint8_t)((x & 0x7F) | 0x80);
+    while (n--) v.push_back(b[n]);
+}
+
+bool writeMidi(const std::string& path, const std::vector<Note>& notes, int bars, double bpm, const std::string& name) {
+    const int PPQ = 480, STEP = PPQ / 4;
+    struct Ev { uint32_t tick; int order; uint8_t a, b, c; };
+    std::vector<Ev> ev;
+    for (const auto& nt : notes) {
+        const uint32_t on = (uint32_t)(nt.step * STEP);
+        const uint32_t off = on + (uint32_t)std::max(1, nt.len) * STEP - 6;
+        ev.push_back({on, 1, 0x90, (uint8_t)std::min(127, std::max(0, nt.pitch)), (uint8_t)std::min(127, std::max(1, nt.vel))});
+        ev.push_back({off, 0, 0x80, (uint8_t)std::min(127, std::max(0, nt.pitch)), 0});
+    }
+    std::sort(ev.begin(), ev.end(), [](const Ev& x, const Ev& y) { return x.tick != y.tick ? x.tick < y.tick : x.order < y.order; });
+    std::vector<uint8_t> t;
+    t.push_back(0x00); t.push_back(0xFF); t.push_back(0x03);
+    t.push_back((uint8_t)name.size());
+    t.insert(t.end(), name.begin(), name.end());
+    const uint32_t us = (uint32_t)std::lround(60000000.0 / std::max(20.0, bpm));
+    t.insert(t.end(), {0x00, 0xFF, 0x51, 0x03, (uint8_t)(us >> 16), (uint8_t)(us >> 8), (uint8_t)us});
+    t.insert(t.end(), {0x00, 0xFF, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08});
+    uint32_t last = 0;
+    for (const auto& e : ev) {
+        vlq(t, e.tick - last);
+        last = e.tick;
+        t.push_back(e.a); t.push_back(e.b); t.push_back(e.c);
+    }
+    const uint32_t endTick = std::max<uint32_t>(last, (uint32_t)(std::max(1, bars) * 4 * PPQ));
+    vlq(t, endTick - last);
+    t.insert(t.end(), {0xFF, 0x2F, 0x00});
+
+    std::vector<uint8_t> f = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, (uint8_t)(PPQ >> 8), (uint8_t)(PPQ & 0xFF),
+                              'M', 'T', 'r', 'k'};
+    const uint32_t L = (uint32_t)t.size();
+    f.insert(f.end(), {(uint8_t)(L >> 24), (uint8_t)(L >> 16), (uint8_t)(L >> 8), (uint8_t)L});
+    f.insert(f.end(), t.begin(), t.end());
+    std::ofstream o(path, std::ios::binary | std::ios::trunc);
+    if (!o) return false;
+    o.write((const char*)f.data(), (std::streamsize)f.size());
+    return (bool)o;
+}
+
+}  // namespace gravity

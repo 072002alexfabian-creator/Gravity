@@ -1,0 +1,854 @@
+// Gravity engine - deteccion de golpes, agrupado, apilado y limpieza del one-shot + patron MIDI.
+//
+// Idea central (funciona porque en produccion electronica un golpe suele ser el MISMO sample repetido):
+//   1) se detectan todos los golpes del tipo elegido en el residuo percusivo,
+//   2) se agrupan por parecido espectral y se elige el grupo mas repetido,
+//   3) se alinean al muestreo y se apilan con media recortada: lo que no se repite en
+//      cada golpe (otros instrumentos, ruido, colas de otros sonidos) se cancela,
+//   4) se recorta, filtra y se le da un final limpio.
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <cstdio>
+#include <numeric>
+
+#include "dsp.h"
+#include "internal.h"
+
+namespace gravity {
+
+namespace {
+
+struct TypeCfg {
+    double winSec, maxSec, prerollMs;
+    int minSepFrames, featSamples;
+    double hpHz, tailDb;
+};
+
+TypeCfg cfgFor(SoundType t) {
+    switch (t) {
+        case SoundType::Kick:  return {0.45, 0.90, 1.0, 6, 4096, 25.0, -58.0};
+        case SoundType::Snare: return {0.35, 0.60, 0.5, 8, 4096, 140.0, -55.0};
+        case SoundType::Clap:  return {0.35, 0.60, 0.5, 8, 6144, 220.0, -55.0};
+        case SoundType::HiHat: return {0.18, 0.50, 0.3, 3, 2048, 1800.0, -50.0};
+        default:               return {1.00, 1.20, 1.0, 6, 4096, 25.0, -58.0};
+    }
+}
+
+struct Hit {
+    int frame = 0;
+    float strength = 0.f;
+    long start = 0;    // muestra donde empieza el golpe (ya alineado)
+    long avail = 0;    // muestras disponibles hasta el siguiente golpe
+    std::vector<float> feat;
+    int cluster = -1;
+    float corr = 0.f;
+    float purity = 1.f;  // 1 = golpe aislado, 0 = coincide con otro instrumento fuerte
+    float typeness = 0.f;  // cuanto se parece su espectro al tipo pedido (0..1)
+    double gain = 1.0;
+    int pitch = -1;    // solo bajo
+    long noteLen = 0;  // solo bajo
+};
+
+// ---------------------------------------------------------------- detection
+std::vector<float> fluxOf(const std::vector<float>& E) {
+    const size_t n = E.size();
+    std::vector<float> f(n, 0.f), L(n);
+    const float p95 = dsp::percentile(E, 0.95) + 1e-20f;
+    for (size_t k = 0; k < n; ++k) L[k] = std::log1p(30.f * E[k] / p95);
+    for (size_t k = 1; k < n; ++k) f[k] = std::max(0.f, L[k] - L[k - 1]);
+    return f;
+}
+
+std::vector<float> detectionFn(const BandEnv& e, SoundType t);
+std::vector<float> detectionFn(const BandEnv& e, SoundType t) {
+    const auto fk = fluxOf(e.kick), fsl = fluxOf(e.snareLow), fsh = fluxOf(e.snareHigh), fc = fluxOf(e.clap),
+               fh = fluxOf(e.hat);
+    std::vector<float> d(fk.size(), 0.f);
+    for (size_t k = 0; k < d.size(); ++k) {
+        switch (t) {
+            case SoundType::Kick:  d[k] = fk[k]; break;
+            case SoundType::Snare: d[k] = std::sqrt(fsl[k] * fsh[k]); break;
+            case SoundType::Clap:  d[k] = std::max(0.f, fc[k] - 0.6f * fsl[k] - 0.4f * fk[k]); break;
+            case SoundType::HiHat: d[k] = std::max(0.f, fh[k] - 0.5f * fsl[k] - 0.8f * fk[k]); break;
+            default: break;
+        }
+    }
+    return d;
+}
+
+std::vector<int> pickPeaks(const std::vector<float>& d, int minSep) {
+    std::vector<int> cand;
+    const int n = (int)d.size();
+    const float p99 = dsp::percentile(d, 0.99);
+    if (p99 < 1e-4f) return {};
+    const float thr = 0.30f * p99;
+    for (int k = 2; k < n - 2; ++k) {
+        if (d[k] < thr) continue;
+        bool pk = true;
+        for (int j = -2; j <= 2; ++j)
+            if (d[k + j] > d[k]) { pk = false; break; }
+        if (pk) cand.push_back(k);
+    }
+    std::sort(cand.begin(), cand.end(), [&](int a, int b) { return d[a] > d[b]; });
+    std::vector<int> acc;
+    for (int c : cand) {
+        bool ok = true;
+        for (int a : acc)
+            if (std::abs(a - c) < minSep) { ok = false; break; }
+        if (ok) acc.push_back(c);
+    }
+    std::sort(acc.begin(), acc.end());
+    return acc;
+}
+
+// Senal de banda limitada de apoyo para ubicar el ataque y alinear.
+std::vector<float> bandSignal(const AudioBuf& src, SoundType t) {
+    std::vector<float> s = src.mono();
+    const double fs = src.sr;
+    switch (t) {
+        case SoundType::Kick: dsp::filterZeroPhase(s, dsp::Biquad::design(dsp::Biquad::LowPass, fs, 220, 0, 0.707)); break;
+        case SoundType::Snare: dsp::filterZeroPhase(s, dsp::Biquad::design(dsp::Biquad::HighPass, fs, 160, 0, 0.707)); break;
+        case SoundType::Clap: dsp::filterZeroPhase(s, dsp::Biquad::design(dsp::Biquad::HighPass, fs, 700, 0, 0.707)); break;
+        case SoundType::HiHat: dsp::filterZeroPhase(s, dsp::Biquad::design(dsp::Biquad::HighPass, fs, 6500, 0, 0.707)); break;
+        default: break;
+    }
+    return s;
+}
+
+long refineOnset(const std::vector<double>& cs, long t, long n) {
+    auto envAt = [&](long i) {
+        i = std::min(n - 1, std::max(0L, i));
+        const long lo = std::max(0L, i - 22), hi = std::min(n, i + 22);
+        return (cs[(size_t)hi] - cs[(size_t)lo]) / std::max(1L, hi - lo);
+    };
+    const long a = std::max(0L, t - 1536), b = std::min(n - 1, t + 768);
+    const long D = 64;
+    double best = -1e30;
+    long bi = t;
+    for (long i = a; i <= b; i += 4) {                      // punto de subida mas empinada
+        const double diff = envAt(i + D) - envAt(i - D);
+        if (diff > best) { best = diff; bi = i; }
+    }
+    // comienzo del ataque: primer cruce del 10 % de la subida, medido sobre el suelo local
+    const long w0 = std::max(0L, bi - 400);
+    double base = 1e30, peak = 0;
+    for (long i = w0; i <= bi; i += 4) base = std::min(base, envAt(i));
+    for (long i = bi; i <= std::min(n - 1, bi + 800); i += 4) peak = std::max(peak, envAt(i));
+    if (peak <= base) return bi;
+    const double thr = base + 0.10 * (peak - base);
+    for (long i = w0; i <= bi; ++i)
+        if (envAt(i) > thr) return i;
+    return bi;
+}
+
+double normCorr(const float* a, const float* b, long n) {
+    double ab = 0, aa = 0, bb = 0;
+    for (long i = 0; i < n; ++i) { ab += (double)a[i] * b[i]; aa += (double)a[i] * a[i]; bb += (double)b[i] * b[i]; }
+    return ab / (std::sqrt(aa * bb) + 1e-12);
+}
+
+// desplazamiento (en muestras) de h respecto a ref que maximiza la correlacion
+long bestLag(const std::vector<float>& sig, long refStart, long hStart, long len, long maxLag) {
+    const long n = (long)sig.size();
+    double best = -2;
+    long bl = 0;
+    for (long lag = -maxLag; lag <= maxLag; ++lag) {
+        const long s = hStart + lag;
+        if (s < 0 || s + len > n || refStart + len > n) continue;
+        const double c = normCorr(&sig[(size_t)refStart], &sig[(size_t)s], len);
+        if (c > best) { best = c; bl = lag; }
+    }
+    return bl;
+}
+
+std::vector<float> featureOf(const std::vector<float>& mono, long start, int len, int sr, float* frac) {
+    const int Nf = 512, hop = 256, NB = Nf / 2 + 1, nBands = 16;
+    static dsp::FFT fft(Nf);
+    static const auto win = dsp::hannWindow(Nf);
+    std::vector<float> feat(nBands * 3, 0.f);
+    if (start < 0 || start + len > (long)mono.size()) return feat;
+    std::vector<int> edge(nBands + 1);
+    for (int b = 0; b <= nBands; ++b) {
+        const double f = 40.0 * std::pow(std::min(16000.0, sr * 0.47) / 40.0, (double)b / nBands);
+        edge[b] = std::min(NB - 1, std::max(1, (int)std::lround(f * Nf / sr)));
+        if (b > 0 && edge[b] <= edge[b - 1]) edge[b] = std::min(NB - 1, edge[b - 1] + 1);
+    }
+    std::vector<dsp::cpx> buf(Nf);
+    const int nFr = std::max(1, (len - Nf) / hop + 1);
+    for (int f = 0; f < nFr; ++f) {
+        const long p0 = start + (long)f * hop;
+        for (int i = 0; i < Nf; ++i) buf[i] = dsp::cpx(p0 + i < (long)mono.size() ? mono[(size_t)(p0 + i)] * win[i] : 0.f, 0.f);
+        fft.forward(buf.data());
+        const int seg = std::min(2, f * 3 / nFr);
+        for (int b = 0; b < nBands; ++b) {
+            double e = 0;
+            for (int k = edge[b]; k < std::max(edge[b + 1], edge[b] + 1); ++k) e += std::norm(buf[k]);
+            feat[seg * nBands + b] += (float)e;
+        }
+    }
+    if (frac) {  // fracciones de energia (primeros 2/3 del golpe) por zona de frecuencia
+        double tot = 1e-30, z[5] = {0, 0, 0, 0, 0};
+        for (int b = 0; b < nBands; ++b) {
+            const double fc = 40.0 * std::pow(std::min(16000.0, sr * 0.47) / 40.0, (b + 0.5) / nBands);
+            const double e = feat[b] + feat[nBands + b];
+            tot += e;
+            if (fc < 250) z[0] += e;
+            if (fc > 150 && fc < 500) z[1] += e;
+            if (fc > 500 && fc < 4000) z[2] += e;
+            if (fc > 2000 && fc < 8000) z[3] += e;
+            if (fc > 6000) z[4] += e;
+        }
+        for (int i = 0; i < 5; ++i) frac[i] = (float)(z[i] / tot);
+    }
+    double mean = 0;
+    for (auto& v : feat) { v = std::log(1e-9f + v); mean += v; }
+    mean /= feat.size();
+    for (auto& v : feat) v -= (float)mean;
+    return feat;
+}
+
+float cosine(const std::vector<float>& a, const std::vector<float>& b) {
+    double ab = 0, aa = 0, bb = 0;
+    for (size_t i = 0; i < a.size(); ++i) { ab += (double)a[i] * b[i]; aa += (double)a[i] * a[i]; bb += (double)b[i] * b[i]; }
+    return (float)(ab / (std::sqrt(aa * bb) + 1e-12));
+}
+
+float trimmedMean(std::vector<float>& v) {
+    const size_t m = v.size();
+    if (m == 1) return v[0];
+    std::sort(v.begin(), v.end());
+    size_t lo = m / 4, hi = m - m / 4;
+    if (hi <= lo) { lo = m / 2; hi = lo + 1; }
+    double s = 0;
+    for (size_t i = lo; i < hi; ++i) s += v[i];
+    return (float)(s / (hi - lo));
+}
+
+struct Member { long start; double gain; long avail; };
+
+AudioBuf stackMembers(const AudioBuf& src, const std::vector<Member>& mem, long L) {
+    AudioBuf out;
+    out.sr = src.sr;
+    out.resize((size_t)L);
+    std::vector<float> vl, vr;
+    for (long i = 0; i < L; ++i) {
+        vl.clear(); vr.clear();
+        for (const auto& m : mem) {
+            if (i >= m.avail) continue;
+            const long p = m.start + i;
+            if (p < 0 || p >= (long)src.size()) continue;
+            const float g = (float)(1.0 / m.gain);
+            vl.push_back(src.l[(size_t)p] * g);
+            vr.push_back(src.r[(size_t)p] * g);
+        }
+        if (vl.empty()) continue;
+        out.l[(size_t)i] = trimmedMean(vl);
+        out.r[(size_t)i] = trimmedMean(vr);
+    }
+    return out;
+}
+
+void finalizeShot(AudioBuf& s, const TypeCfg& cfg, bool trimTail) {
+    const long n = (long)s.size();
+    if (n < 64) return;
+    const int sr = s.sr;
+    // envolvente RMS (2 ms)
+    const int W = std::max(8, (int)(0.002 * sr));
+    std::vector<float> m = s.mono(), env((size_t)n, 0.f);
+    {
+        std::vector<double> cs((size_t)n + 1, 0.0);
+        for (long i = 0; i < n; ++i) cs[(size_t)i + 1] = cs[(size_t)i] + (double)m[(size_t)i] * m[(size_t)i];
+        for (long i = 0; i < n; ++i) {
+            const long a = std::max(0L, i - W / 2), b = std::min(n, i + W / 2);
+            env[(size_t)i] = (float)std::sqrt((cs[(size_t)b] - cs[(size_t)a]) / std::max(1L, b - a));
+        }
+    }
+    const float pk = *std::max_element(env.begin(), env.end());
+    if (pk < 1e-7f) return;
+    long a = 0;
+    while (a < n && env[(size_t)a] < 0.04f * pk) ++a;
+    a = std::max(0L, a - (long)(0.0004 * sr));
+    long b = n;
+    if (trimTail) {
+        const float thr = pk * dsp::dbToLin((float)cfg.tailDb);
+        b = n - 1;
+        while (b > a && env[(size_t)b] < thr) --b;
+        b = std::min(n, b + (long)(0.005 * sr));
+    }
+    b = std::min(b, a + (long)(cfg.maxSec * sr));
+    AudioBuf o;
+    o.sr = sr;
+    o.l.assign(s.l.begin() + a, s.l.begin() + b);
+    o.r.assign(s.r.begin() + a, s.r.begin() + b);
+    // filtro de paso alto de fase cero (limpia graves/continua ajenos)
+    const dsp::Biquad hp = dsp::Biquad::design(dsp::Biquad::HighPass, sr, cfg.hpHz, 0, 0.707);
+    dsp::filterZeroPhase(o.l, hp);
+    dsp::filterZeroPhase(o.r, hp);
+    // cierre suave
+    const long len = (long)o.size();
+    const long fo = std::min(len / 3, std::max((long)(0.02 * sr), len / 8));
+    for (long i = 0; i < fo; ++i) {
+        const float g = (float)(0.5 + 0.5 * std::cos(dsp::kPi * (double)i / fo));
+        const size_t idx = (size_t)(len - fo + i);
+        o.l[idx] *= g; o.r[idx] *= g;
+    }
+    float p2 = 1e-9f;
+    for (long i = 0; i < len; ++i) p2 = std::max(p2, std::max(std::fabs(o.l[(size_t)i]), std::fabs(o.r[(size_t)i])));
+    const float gn = 0.9f / p2;
+    for (long i = 0; i < len; ++i) { o.l[(size_t)i] *= gn; o.r[(size_t)i] *= gn; }
+    s = std::move(o);
+}
+
+// --------------------------------------------------------------------- patron
+struct PatHit { double t; float strength; int pitch; double dur; };
+
+void buildPattern(const std::vector<PatHit>& hitsIn, const SongInfo& info, bool isBass, int rootMidi, CloneResult& R) {
+    R.pattern.clear();
+    R.bars = 1;
+    if (hitsIn.empty() || info.bpm <= 0) return;
+    const double stepDur = 60.0 / info.bpm / 4.0;
+    std::vector<PatHit> hits = hitsIn;
+    // la rejilla gruesa viene del tempo; se corrige con la mediana del desfase real
+    std::vector<double> res;
+    for (const auto& h : hits) {
+        const double s = (h.t - info.gridOffset) / stepDur;
+        res.push_back(s - std::round(s));
+    }
+    std::nth_element(res.begin(), res.begin() + res.size() / 2, res.end());
+    double shift = res[res.size() / 2];
+    if (std::fabs(shift) > 0.4) shift = 0;
+    struct Q { long bar; int pos; float strength; int pitch; double dur; };
+    std::vector<Q> q;
+    long minBar = 1L << 40, maxBar = -(1L << 40);
+    for (const auto& h : hits) {
+        const long step = std::lround((h.t - info.gridOffset) / stepDur - shift);
+        const long rel = step - 4L * info.barPhase;
+        const long bar = dsp::fdiv(rel, 16);
+        const int pos = (int)(rel - bar * 16);
+        q.push_back({bar, pos, h.strength, h.pitch, h.dur});
+        minBar = std::min(minBar, bar);
+        maxBar = std::max(maxBar, bar);
+    }
+    const long nBars = maxBar - minBar + 1;
+    for (auto& e : q) e.bar -= minBar;
+
+    float maxS = 1e-9f;
+    for (auto& e : q) maxS = std::max(maxS, e.strength);
+
+    double bestScore = -1;
+    int bestL = 1;
+    std::map<int, std::vector<int>> consByL;
+    for (int L : {1, 2, 4}) {
+        const long C = nBars / L;
+        if (C < 1) continue;
+        const int P = 16 * L;
+        std::vector<std::vector<char>> pres((size_t)C, std::vector<char>((size_t)P, 0));
+        long total = 0;
+        for (auto& e : q) {
+            const long chunk = e.bar / L;
+            if (chunk >= C) continue;
+            const int p = (int)(e.bar % L) * 16 + e.pos;
+            if (!pres[(size_t)chunk][(size_t)p]) { pres[(size_t)chunk][(size_t)p] = 1; ++total; }
+        }
+        std::vector<int> cons;
+        double explained = 0, prec = 0;
+        for (int p = 0; p < P; ++p) {
+            int c = 0;
+            for (long k = 0; k < C; ++k) c += pres[(size_t)k][(size_t)p];
+            const double occ = (double)c / C;
+            if (occ >= 0.5) { cons.push_back(p); explained += c; prec += occ; }
+        }
+        if (cons.empty() || total == 0) continue;
+        explained /= total;
+        prec /= cons.size();
+        const double score = explained * prec - 0.03 * L;
+        consByL[L] = cons;
+        if (score > bestScore) { bestScore = score; bestL = L; }
+    }
+    if (!consByL.count(bestL)) return;
+    R.bars = bestL;
+    for (int p : consByL[bestL]) {
+        float vs = 0; int cnt = 0; double dur = 0;
+        std::map<int, int> pitchVotes;
+        for (auto& e : q) {
+            if ((int)(e.bar % bestL) * 16 + e.pos != p) continue;
+            vs += e.strength; ++cnt; dur += e.dur;
+            pitchVotes[e.pitch]++;
+        }
+        if (!cnt) continue;
+        Note n;
+        n.step = p;
+        n.vel = 70 + (int)std::lround(57.0 * std::min(1.0f, (vs / cnt) / maxS));
+        if (isBass) {
+            int bp = -1, bc = 0;
+            for (auto& kv : pitchVotes) if (kv.second > bc) { bc = kv.second; bp = kv.first; }
+            n.pitch = std::min(127, std::max(0, 60 + (bp - rootMidi)));
+            n.len = std::min(8, std::max(1, (int)std::lround(dur / cnt / stepDur)));
+        } else {
+            n.pitch = 60;
+            n.len = 1;
+        }
+        R.pattern.push_back(n);
+    }
+    std::sort(R.pattern.begin(), R.pattern.end(), [](const Note& a, const Note& b) { return a.step < b.step; });
+}
+
+// ----------------------------------------------------------------------- bajo
+struct BassNote { long start; long end; int pitch; float rms; };
+
+std::vector<BassNote> trackBass(const AudioBuf& harm, double& decimatedSr) {
+    std::vector<float> m = harm.mono();
+    const double fs = harm.sr;
+    dsp::filterZeroPhase(m, dsp::Biquad::design(dsp::Biquad::LowPass, fs, 300, 0, 0.707));
+    dsp::filterZeroPhase(m, dsp::Biquad::design(dsp::Biquad::LowPass, fs, 300, 0, 0.707));
+    const int D = 8;
+    std::vector<float> x;
+    for (size_t i = 0; i < m.size(); i += D) x.push_back(m[i]);
+    const double sd = fs / D;
+    decimatedSr = sd;
+    const int W = 512, hop = 128;
+    const int tMin = std::max(2, (int)(sd / 260.0)), tMax = std::min(W - 1, (int)(sd / 30.0));
+    std::vector<BassNote> notes;
+    if ((long)x.size() < W + tMax + hop) return notes;
+    const long nFr = ((long)x.size() - W - tMax) / hop;
+    std::vector<int> pit((size_t)nFr, -1);
+    std::vector<float> fr((size_t)nFr, 0.f);
+    float maxR = 1e-9f;
+    for (long i = 0; i < nFr; ++i) {
+        fr[(size_t)i] = dsp::rms(&x[(size_t)(i * hop)], W);
+        maxR = std::max(maxR, fr[(size_t)i]);
+    }
+    std::vector<float> d((size_t)tMax + 2), cm((size_t)tMax + 2);
+    for (long i = 0; i < nFr; ++i) {
+        if (fr[(size_t)i] < 0.05f * maxR) continue;
+        const float* f = &x[(size_t)(i * hop)];
+        for (int tau = 1; tau <= tMax; ++tau) {
+            double s = 0;
+            for (int j = 0; j < W; ++j) { const float df = f[j] - f[j + tau]; s += (double)df * df; }
+            d[(size_t)tau] = (float)s;
+        }
+        double run = 0;
+        for (int tau = 1; tau <= tMax; ++tau) { run += d[(size_t)tau]; cm[(size_t)tau] = (float)(d[(size_t)tau] * tau / std::max(run, 1e-12)); }
+        int best = -1;
+        for (int tau = tMin; tau < tMax; ++tau)
+            if (cm[(size_t)tau] < 0.15f && cm[(size_t)tau] <= cm[(size_t)tau - 1] && cm[(size_t)tau] <= cm[(size_t)tau + 1]) { best = tau; break; }
+        if (best < 0) {
+            float mn = 1e9f;
+            for (int tau = tMin; tau < tMax; ++tau) if (cm[(size_t)tau] < mn) { mn = cm[(size_t)tau]; best = tau; }
+            if (mn > 0.3f) best = -1;
+        }
+        if (best < 2) continue;
+        const float a = cm[(size_t)best - 1], b = cm[(size_t)best], c = cm[(size_t)best + 1];
+        const float den = a - 2 * b + c;
+        const double tau = best + (std::fabs(den) > 1e-9f ? 0.5 * (a - c) / den : 0.0);
+        const double f0 = sd / tau;
+        pit[(size_t)i] = (int)std::lround(69.0 + 12.0 * std::log2(f0 / 440.0));
+    }
+    // filtro de mediana (3) y segmentacion
+    std::vector<int> sm = pit;
+    for (long i = 1; i + 1 < nFr; ++i) {
+        int v[3] = {pit[(size_t)i - 1], pit[(size_t)i], pit[(size_t)i + 1]};
+        std::sort(v, v + 3);
+        sm[(size_t)i] = v[1];
+    }
+    long i = 0;
+    while (i < nFr) {
+        if (sm[(size_t)i] < 0) { ++i; continue; }
+        long j = i;
+        while (j + 1 < nFr && sm[(size_t)j + 1] == sm[(size_t)i]) ++j;
+        if (j - i + 1 >= 3) {
+            const double c0 = ((double)i * hop + W / 2.0) * D;  // muestras a fs
+            BassNote n;
+            n.start = (long)c0;
+            n.end = (long)(((double)j * hop + W) * D);
+            n.pitch = sm[(size_t)i];
+            n.rms = fr[(size_t)i];
+            notes.push_back(n);
+        }
+        i = j + 1;
+    }
+    return notes;
+}
+
+long refineBassOnset(const std::vector<float>& lp, long approx) {
+    const long n = (long)lp.size();
+    const long a = std::max(0L, approx - 4800), b = std::min(n - 1, approx + 1200);
+    const int D = 130;  // ~3 ms
+    std::vector<double> cs((size_t)n + 1, 0.0);
+    for (long k = 0; k < n; ++k) cs[(size_t)k + 1] = cs[(size_t)k] + std::fabs(lp[(size_t)k]);
+    double best = -1;
+    long bi = approx;
+    for (long k = a; k <= b; k += 8) {
+        const long l0 = std::max(0L, k - D), r1 = std::min(n, k + D);
+        const double before = (cs[(size_t)k] - cs[(size_t)l0]) / std::max(1L, k - l0);
+        const double after = (cs[(size_t)r1] - cs[(size_t)k]) / std::max(1L, r1 - k);
+        const double diff = after - before;
+        if (diff > best) { best = diff; bi = k; }
+    }
+    // retroceder por la subida hasta el valle: el comienzo del ataque, no su punto mas empinado
+    auto envAt = [&](long i) {
+        const long lo = std::max(0L, i - 22), hi = std::min(n, i + 22);
+        return (cs[(size_t)hi] - cs[(size_t)lo]) / std::max(1L, hi - lo);
+    };
+    long pos = bi;
+    for (int it = 0; it < 80 && pos - 8 > 0; ++it) {
+        if (envAt(pos - 8) <= envAt(pos)) pos -= 8; else break;
+    }
+    return pos;
+}
+
+}  // namespace
+
+// Fase de compas a partir de los pulsos: el pulso 1 es el que precede a un tiempo con caja/aplauso
+// (tiempos 2 y 4) y lleva mas energia grave. Entre los pulsos 1 y 3 la ambiguedad es real; se
+// decide por graves y se documenta como limitacion.
+int estimateBarPhase(const SeparatedSong& sep, const SongInfo& info) {
+    if (info.bpm <= 0 || sep.nFrames < 64) return info.barPhase;
+    const auto fk = fluxOf(sep.env.kick), fsl = fluxOf(sep.env.snareLow), fsh = fluxOf(sep.env.snareHigh), fc = fluxOf(sep.env.clap);
+    const double period = 60.0 / info.bpm, frameSec = (double)sep.hop / sep.sr;
+    double S[4] = {0, 0, 0, 0}, K[4] = {0, 0, 0, 0};
+    int cnt[4] = {0, 0, 0, 0};
+    long j = 0;
+    for (double t = info.gridOffset; t < (double)sep.nFrames * frameSec - 0.1; t += period, ++j) {
+        const long f = std::lround(t / frameSec);
+        float s = 0, k = 0;
+        for (int d = -1; d <= 1; ++d) {
+            const long ff = f + d;
+            if (ff < 0 || ff >= (long)fk.size()) continue;
+            s = std::max(s, std::sqrt(fsl[(size_t)ff] * fsh[(size_t)ff]) + fc[(size_t)ff]);
+            k = std::max(k, fk[(size_t)ff]);
+        }
+        S[j % 4] += s; K[j % 4] += k; ++cnt[j % 4];
+    }
+    for (int c = 0; c < 4; ++c) if (cnt[c]) { S[c] /= cnt[c]; K[c] /= cnt[c]; }
+    const double pairA = S[0] + S[2], pairB = S[1] + S[3];
+    int cand[2];
+    if (pairB > pairA * 1.1) { cand[0] = 0; cand[1] = 2; }       // tiempos 2 y 4 en las clases 1 y 3
+    else if (pairA > pairB * 1.1) { cand[0] = 1; cand[1] = 3; }  // tiempos 2 y 4 en las clases 0 y 2
+    else {
+        int best = 0;
+        for (int c = 1; c < 4; ++c) if (K[c] > K[best] * 1.05) best = c;
+        return best;
+    }
+    return K[cand[1]] > K[cand[0]] * 1.05 ? cand[1] : cand[0];
+}
+
+// ============================================================ API
+
+namespace {
+
+// Construye un candidato de bajo para una nota (tono) concreta.
+CloneResult bassCandidate(const Song& song, const std::vector<BassNote>& notes, const std::vector<float>& lp, int rootPitch,
+                          const TypeCfg& cfg, size_t kMax) {
+    CloneResult R;
+    const int sr = song.mix.sr;
+    R.hitsFound = (int)notes.size();
+    std::vector<Hit> mem;
+    for (size_t i = 0; i < notes.size(); ++i) {
+        if (notes[i].pitch != rootPitch) continue;
+        Hit h;
+        h.start = notes[i].start;
+        const long next = (i + 1 < notes.size()) ? notes[i + 1].start - (long)(0.004 * sr) : (long)song.mix.size();
+        h.avail = std::min<long>(next, notes[i].end + (long)(0.04 * sr)) - h.start;
+        h.strength = notes[i].rms;
+        h.pitch = rootPitch;
+        if (h.avail > (long)(0.08 * sr) && h.start >= 0 && h.start + 2048 < (long)song.mix.size()) mem.push_back(h);
+    }
+    if (mem.empty()) { R.message = "Las notas del bajo son demasiado cortas para clonar."; return R; }
+    std::sort(mem.begin(), mem.end(), [](const Hit& a, const Hit& b) { return a.strength > b.strength; });
+    if (mem.size() > kMax) mem.resize(kMax);
+    const long G = 2048;
+    for (size_t i = 1; i < mem.size(); ++i) mem[i].start += bestLag(lp, mem[0].start, mem[i].start, G, 240);
+    std::vector<float> av;
+    for (auto& h : mem) av.push_back((float)h.avail);
+    long L = (long)dsp::percentile(av, 0.6);
+    L = std::min<long>((long)(cfg.maxSec * sr), std::max<long>((long)(0.18 * sr), L));
+    std::vector<Hit> keep;
+    for (auto& h : mem) if (h.avail >= (long)(0.6 * L) || mem.size() < 3) keep.push_back(h);
+    if (keep.empty()) keep = mem;
+    std::vector<Member> members;
+    double sumCorr = 0;
+    for (auto& h : keep) {
+        const long g = std::min<long>(G, (long)lp.size() - std::max(h.start, keep[0].start));
+        if (g < 64) continue;
+        const float* ref = &lp[(size_t)keep[0].start];
+        const float* x = &lp[(size_t)h.start];
+        const double c = normCorr(ref, x, g);
+        double xr = 0, rr = 0;
+        for (long k = 0; k < g; ++k) { xr += (double)x[k] * ref[k]; rr += (double)ref[k] * ref[k]; }
+        if (keep.size() > 2 && c < 0.5) continue;
+        members.push_back({h.start, std::min(5.0, std::max(0.2, xr / (rr + 1e-12))), std::min(h.avail, L)});
+        sumCorr += c;
+    }
+    if (members.empty()) { R.message = "No se pudo alinear el bajo."; return R; }
+    R.shot = stackMembers(song.sep.harm, members, L);
+    finalizeShot(R.shot, cfg, false);
+    R.rootMidi = rootPitch;
+    R.hitsUsed = (int)members.size();
+    R.confidence = (float)std::min(1.0, std::max(0.0, sumCorr / members.size())) * (0.5f + 0.5f * std::min(1.0f, members.size() / 4.0f));
+    std::vector<PatHit> ph;
+    for (auto& n : notes) ph.push_back({(double)n.start / sr, n.rms, n.pitch, (double)(n.end - n.start) / sr});
+    buildPattern(ph, song.info, true, rootPitch, R);
+    R.ok = !R.shot.empty();
+    return R;
+}
+
+}  // namespace
+
+// ============================================================ API
+std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quality q, int maxCand, Progress cb) {
+    std::vector<CloneResult> out;
+    auto fail = [&](const std::string& msg) {
+        CloneResult R;
+        R.message = msg;
+        out.assign(1, R);
+        return out;
+    };
+    if (!song.ready) return fail("Primero suelta una cancion.");
+    auto report = [&](float v) { if (cb) cb(v); };
+    const int sr = song.mix.sr;
+    const bool max = (q == Quality::Max);
+    const size_t kMax = max ? 24 : 8;
+    const TypeCfg cfg = cfgFor(type);
+    maxCand = std::max(1, std::min(5, maxCand));
+    report(0.05f);
+
+    // ================================================================ BAJO
+    if (type == SoundType::Bass) {
+        double sd = 0;
+        auto notes = trackBass(song.sep.harm, sd);
+        report(0.4f);
+        if (notes.size() < 2) return fail("No se detecto una linea de bajo clara en esta cancion.");
+        std::vector<float> lp = song.sep.harm.mono();
+        dsp::filterZeroPhase(lp, dsp::Biquad::design(dsp::Biquad::LowPass, sr, 500, 0, 0.707));
+        std::vector<float> lpP = song.sep.perc.mono();
+        dsp::filterZeroPhase(lpP, dsp::Biquad::design(dsp::Biquad::LowPass, sr, 500, 0, 0.707));
+        for (auto& n : notes) n.start = refineBassOnset(lp, n.start);
+        {   // descarta "notas" que en realidad son el cuerpo de un bombo: al comienzo dominan los transitorios
+            std::vector<BassNote> kept;
+            for (auto& n : notes) {
+                const long a = std::max(0L, n.start), b = std::min<long>((long)lp.size(), n.start + (long)(0.05 * sr));
+                if (b - a < 64) continue;
+                const float eh = dsp::rms(&lp[(size_t)a], (size_t)(b - a)), ep = dsp::rms(&lpP[(size_t)a], (size_t)(b - a));
+                if (ep > 0.7f * eh) continue;
+                kept.push_back(n);
+            }
+            if (kept.size() >= 2) notes = kept;
+        }
+        std::sort(notes.begin(), notes.end(), [](const BassNote& a, const BassNote& b) { return a.start < b.start; });
+        std::map<int, double> score;
+        for (auto& n : notes) score[n.pitch] += std::min(0.8, (double)(n.end - n.start) / sr);
+        std::vector<std::pair<double, int>> ranked;
+        for (auto& kv : score) ranked.push_back({kv.second, kv.first});
+        std::sort(ranked.rbegin(), ranked.rend());
+        for (size_t i = 0; i < ranked.size() && (int)out.size() < maxCand; ++i) {
+            CloneResult R = bassCandidate(song, notes, lp, ranked[i].second, cfg, kMax);
+            if (R.ok) out.push_back(std::move(R));
+            report(0.4f + 0.5f * (float)(i + 1) / (float)ranked.size());
+        }
+        if (out.empty()) return fail("No se pudo clonar el bajo de esta cancion.");
+        return out;
+    }
+
+    // ============================================================ BATERIA
+    // Fuente: el residuo percusivo pierde el cuerpo tonal de bombos y cajas (el HPSS lo manda a la parte
+    // armonica), asi que bombo, caja y aplauso se extraen de la mezcla; el apilado cancela lo que no se repite.
+    // El hi-hat si se extrae del residuo percusivo (limpia notas sostenidas).
+    const AudioBuf& src = (type == SoundType::HiHat) ? song.sep.perc : song.mix;
+    const long n = (long)src.size();
+    const auto det = detectionFn(song.sep.env, type);
+    // detecciones de los demas tipos para medir cuanto "coincide" cada golpe con otro instrumento
+    struct Other { std::vector<float> d; float p99; float w; };
+    std::vector<Other> others;
+    {
+        const SoundType all[4] = {SoundType::Kick, SoundType::Snare, SoundType::Clap, SoundType::HiHat};
+        for (SoundType o : all) {
+            if (o == type) continue;
+            float w = 1.0f;
+            if (o == SoundType::HiHat) w = 0.3f;
+            else if (type == SoundType::Clap && o == SoundType::Kick) w = 0.5f;
+            else if (type == SoundType::HiHat) w = 0.4f;
+            Other ot;
+            ot.d = detectionFn(song.sep.env, o);
+            ot.p99 = std::max(1e-6f, dsp::percentile(ot.d, 0.99));
+            ot.w = w;
+            others.push_back(std::move(ot));
+        }
+    }
+    const auto peaks = pickPeaks(det, cfg.minSepFrames);
+    if (peaks.size() < 3) return fail("No se detectaron suficientes golpes de ese tipo en la cancion.");
+    report(0.15f);
+    const auto sig = bandSignal(src, type);
+    std::vector<double> cs((size_t)n + 1, 0.0);
+    for (long i = 0; i < n; ++i) cs[(size_t)i + 1] = cs[(size_t)i] + std::fabs(sig[(size_t)i]);
+    const auto mono = src.mono();
+    const long pre = (long)(cfg.prerollMs * 0.001 * sr);
+
+    std::vector<Hit> hits;
+    for (int k : peaks) {
+        Hit h;
+        h.frame = k;
+        h.strength = det[(size_t)k];
+        const long t = (long)k * song.sep.hop;
+        h.start = refineOnset(cs, t, n) - pre;
+        if (h.start < 0 || h.start + cfg.featSamples + 64 >= n) continue;
+        float fr[5] = {0, 0, 0, 0, 0};
+        h.feat = featureOf(mono, h.start, cfg.featSamples, sr, fr);
+        switch (type) {
+            case SoundType::Kick:  h.typeness = fr[0]; break;
+            case SoundType::Snare: h.typeness = std::min(1.f, 0.5f + 2.5f * std::sqrt(std::max(0.f, fr[1] * fr[3]))); break;
+            case SoundType::Clap:  h.typeness = 0.5f + 0.5f * fr[2]; break;
+            default:               h.typeness = 0.5f + 0.5f * fr[4]; break;
+        }
+        if (type == SoundType::HiHat) {  // los hi-hats son cortos: la caja y el aplauso tienen cola larga
+            const long e1 = std::min<long>(n, h.start + (long)(0.04 * sr)), e2 = std::min<long>(n, h.start + (long)(0.20 * sr));
+            double a1 = 0, a2 = 0;
+            for (long i = h.start; i < e1; ++i) a1 += (double)mono[(size_t)i] * mono[(size_t)i];
+            for (long i = h.start; i < e2; ++i) a2 += (double)mono[(size_t)i] * mono[(size_t)i];
+            const float shortness = (float)(a1 / (a2 + 1e-20));
+            h.typeness *= 0.4f + 0.6f * std::min(1.f, std::max(0.f, (shortness - 0.35f) / 0.35f));
+        }
+        float cont = 0.f;
+        for (const auto& ot : others)
+            for (int j = -1; j <= 1; ++j) {
+                const long kk = (long)k + j;
+                if (kk < 0 || kk >= (long)ot.d.size()) continue;
+                cont = std::max(cont, ot.w * std::min(1.0f, ot.d[(size_t)kk] / ot.p99));
+            }
+        h.purity = 1.f - std::min(1.f, cont);
+        hits.push_back(std::move(h));
+    }
+    if (hits.size() < 3) return fail("Golpes demasiado cerca del borde para clonar.");
+    report(0.3f);
+
+    // agrupado voraz por parecido espectral
+    std::vector<size_t> order(hits.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return hits[a].strength > hits[b].strength; });
+    std::vector<size_t> centers;
+    for (size_t idx : order) {
+        int best = -1;
+        float bs = 0.85f;
+        for (size_t c = 0; c < centers.size(); ++c) {
+            const float s = cosine(hits[idx].feat, hits[centers[c]].feat);
+            if (s > bs) { bs = s; best = (int)c; }
+        }
+        if (best < 0) { centers.push_back(idx); best = (int)centers.size() - 1; }
+        hits[idx].cluster = best;
+    }
+    float maxStr = 1e-9f;
+    for (auto& h : hits) maxStr = std::max(maxStr, h.strength);
+    // puntaje del grupo: fuerza (los golpes reales del tipo pegan mas fuerte que los restos de otros sonidos),
+    // parecido con el tipo pedido y aislamiento (un golpe solo vale mas que uno en capa con otro instrumento)
+    std::vector<double> csz(centers.size(), 0.0);
+    std::vector<int> ccount(centers.size(), 0);
+    for (auto& h : hits) {
+        const double st = h.strength / maxStr;
+        csz[(size_t)h.cluster] += st * st * h.typeness * h.typeness * (0.4 + 0.6 * h.purity);
+        ccount[(size_t)h.cluster]++;
+    }
+    std::vector<int> rankC;
+    for (size_t c = 0; c < centers.size(); ++c) if (ccount[c] >= 2) rankC.push_back((int)c);
+    if (rankC.empty()) for (size_t c = 0; c < centers.size(); ++c) rankC.push_back((int)c);
+    std::sort(rankC.begin(), rankC.end(), [&](int a, int b) { return csz[(size_t)a] > csz[(size_t)b]; });
+#ifdef GRAVITY_DEBUG
+    for (size_t c = 0; c < centers.size(); ++c) {
+        int cntc = 0; double pur = 0, str = 0, tys = 0; std::string times;
+        for (auto& h : hits) if (h.cluster == (int)c) { ++cntc; pur += h.purity; str += h.strength; tys += h.typeness; if (times.size() < 100) times += std::to_string((double)h.start / sr).substr(0, 5) + " "; }
+        std::fprintf(stderr, "  cluster %zu: n=%d pureza=%.2f fuerza=%.2f tipo=%.2f score=%.2f %s\n", c, cntc, pur / std::max(1, cntc), str / std::max(1, cntc), tys / std::max(1, cntc), csz[c], times.c_str());
+    }
+#endif
+
+    // disponibilidad hasta el siguiente golpe (de cualquier grupo)
+    std::vector<size_t> byTime(hits.size());
+    std::iota(byTime.begin(), byTime.end(), 0);
+    std::sort(byTime.begin(), byTime.end(), [&](size_t a, size_t b) { return hits[a].start < hits[b].start; });
+    for (size_t i = 0; i < byTime.size(); ++i) {
+        Hit& h = hits[byTime[i]];
+        long lim = (long)(cfg.winSec * sr);
+        if (i + 1 < byTime.size()) lim = std::min(lim, hits[byTime[i + 1]].start - h.start - (long)(0.008 * sr));
+        h.avail = std::max(0L, std::min(lim, n - h.start));
+    }
+
+    // ---- construye un candidato a partir de un grupo
+    auto fromCluster = [&](int mainC) -> CloneResult {
+        CloneResult R;
+        R.hitsFound = (int)peaks.size();
+        std::vector<size_t> mi;
+        for (size_t idx : order) if (hits[idx].cluster == mainC) mi.push_back(idx);
+        if (mi.empty()) { R.message = "Grupo vacio."; return R; }
+        std::sort(mi.begin(), mi.end(), [&](size_t a, size_t b) {
+            return hits[a].purity * hits[a].strength > hits[b].purity * hits[b].strength;
+        });
+        {   // si la mayoria son golpes aislados se usan solo esos
+            std::vector<size_t> pure;
+            for (size_t idx : mi) if (hits[idx].purity >= 0.5f) pure.push_back(idx);
+            if (pure.size() >= 3 && pure.size() * 2 >= mi.size()) mi = pure;
+        }
+        // el patron usa todos los golpes parecidos, aunque vayan en capa con otro sonido
+        std::vector<size_t> patIdx;
+        for (size_t idx : order)
+            if (hits[idx].cluster == mainC || cosine(hits[idx].feat, hits[centers[(size_t)mainC]].feat) >= 0.6f) patIdx.push_back(idx);
+
+        // alineado fino contra el golpe de referencia (copia: no se altera el original)
+        std::vector<long> st(mi.size());
+        for (size_t j = 0; j < mi.size(); ++j) st[j] = hits[mi[j]].start;
+        const long G = 1024, maxLag = max ? 160 : 96;
+        for (size_t j = 1; j < mi.size(); ++j) st[j] += bestLag(sig, st[0], st[j], G, maxLag);
+        if (mi.size() > kMax) { mi.resize(kMax); st.resize(kMax); }
+
+        const size_t M = mi.size();
+        long G2 = 2048;
+        for (size_t j = 0; j < M; ++j) G2 = std::min(G2, std::max(256L, n - st[j] - 1));
+        std::vector<double> mc(M, 0.0);
+        for (size_t a = 0; a < M; ++a)
+            for (size_t b = 0; b < M; ++b)
+                if (a != b) mc[a] += normCorr(&sig[(size_t)st[a]], &sig[(size_t)st[b]], G2);
+        const size_t med = (size_t)(std::max_element(mc.begin(), mc.end()) - mc.begin());
+
+        std::vector<Member> members;
+        double sumCorr = 0;
+        long maxAvail = 0;
+        for (size_t a = 0; a < M; ++a) {
+            const double c = (a == med) ? 1.0 : normCorr(&sig[(size_t)st[med]], &sig[(size_t)st[a]], G2);
+            if (M > 2 && c < 0.5) continue;
+            double xr = 0, rr = 0;
+            for (long k = 0; k < G2; ++k) {
+                xr += (double)sig[(size_t)(st[a] + k)] * sig[(size_t)(st[med] + k)];
+                rr += (double)sig[(size_t)(st[med] + k)] * sig[(size_t)(st[med] + k)];
+            }
+            const long av = hits[mi[a]].avail;
+            members.push_back({st[a], std::min(5.0, std::max(0.2, xr / (rr + 1e-12))), av});
+            sumCorr += c;
+            maxAvail = std::max(maxAvail, av);
+        }
+        if (members.empty()) { R.message = "No se pudo alinear los golpes."; return R; }
+        const long L = std::max<long>(256, std::min<long>((long)(cfg.winSec * sr), maxAvail));
+        R.shot = stackMembers(src, members, L);
+        finalizeShot(R.shot, cfg, true);
+        R.hitsUsed = (int)members.size();
+        R.confidence = (float)std::min(1.0, std::max(0.0, sumCorr / members.size())) * (0.5f + 0.5f * std::min(1.0f, members.size() / 6.0f));
+        if (members.size() < 3) R.message = "Aviso: pocos golpes repetidos; el resultado puede traer restos de otros sonidos.";
+        std::vector<PatHit> ph;
+        for (size_t idx : patIdx) ph.push_back({(double)(hits[idx].start + pre) / sr, hits[idx].strength, 60, 0.0});
+        buildPattern(ph, song.info, false, 60, R);
+        R.ok = !R.shot.empty();
+        return R;
+    };
+
+    for (size_t i = 0; i < rankC.size() && (int)out.size() < maxCand; ++i) {
+        CloneResult R = fromCluster(rankC[i]);
+        if (R.ok) out.push_back(std::move(R));
+        report(0.4f + 0.55f * (float)(i + 1) / (float)std::max<size_t>(1, std::min<size_t>(rankC.size(), (size_t)maxCand)));
+    }
+    if (out.empty()) return fail("No se pudo clonar ese sonido de esta cancion.");
+    return out;
+}
+
+CloneResult cloneOneShot(const Song& song, SoundType type, Quality q, Progress cb) {
+    auto v = cloneCandidates(song, type, q, 1, cb);
+    return v.empty() ? CloneResult() : v[0];
+}
+
+}  // namespace gravity
