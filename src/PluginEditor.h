@@ -19,8 +19,7 @@ public:
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
-    void fileDropped(const juce::StringArray& files, int, int) override;
-
+    void filesDropped(const juce::StringArray& files, int, int) override;
 private:
     using P = juce::Point<float>;
     using Rc = juce::Rectangle<float>;
