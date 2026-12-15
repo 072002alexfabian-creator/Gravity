@@ -2,6 +2,7 @@
 #include "PluginEditor.h"
 #include "../engine/dsp.h"
 #include <cmath>
+#include "AiDrums.h"
 
 using namespace gravity;
 
@@ -121,7 +122,23 @@ void GravityProcessor::startClone() {
     jobClone = true;
     worker->notify();
 }
-void GravityProcessor::setType(int t) { soundType = t; }
+void GravityProcessor::setType(int t) {
+    t = std::min(3, std::max(0, t));
+    bool extracted;
+    {
+        const juce::ScopedLock sl(lock);
+        extracted = view.extracted;
+        if (extracted && t != activeType) {
+            slotIdx[activeType] = view.candIdx;
+            cands = slotCands[t];
+            view.candIdx = std::min(slotIdx[t], std::max(0, (int)cands.size() - 1));
+        }
+        activeType = t;
+        soundType = t;
+    }
+    if (extracted) { jobRender = true; worker->notify(); }
+    else publish();
+}
 void GravityProcessor::setUseOriginal(bool o) {
     useOriginal = o;
     jobRender = true;
@@ -193,8 +210,14 @@ void GravityProcessor::doLoad(const juce::File& f) {
         view.status = Status::Analyzing;
         view.songName = f.getFileName();
         cands.clear();
+        for (auto& c : slotCands) c.clear();
         playBuf.reset();
+        view.aiActive = useAi.load();
+        view.aiAvailable = AiDrums::runtimeAvailable();
     }
+    for (auto& m : synthCache) m.clear();
+    for (auto& m : midiCache) m.clear();
+    fullIn.reset(); drumsFull.reset(); drumsSong.reset();
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();  // WAV, AIFF, FLAC, OGG y MP3 (JUCE_USE_MP3AUDIOFORMAT=1)
     std::unique_ptr<juce::AudioFormatReader> rd(fm.createReaderFor(f));
@@ -219,6 +242,7 @@ void GravityProcessor::doLoad(const juce::File& f) {
     const bool ok = analyzeSong(in, qualityMax ? Quality::Max : Quality::Fast, *s, [this](float v) { return progressCb(Status::Analyzing, v); }, err);
     if (!ok) { setStatus(Status::Error, err.empty() ? "Analisis cancelado." : juce::String::fromUTF8(err.c_str())); return; }
     song = s;
+    fullIn = std::make_shared<AudioBuf>(std::move(in));
     {
         const juce::ScopedLock sl(lock);
         view.bpm = s->info.bpm;
@@ -242,29 +266,104 @@ void GravityProcessor::doLoad(const juce::File& f) {
     setStatus(Status::Ready);
 }
 
-// ----------------------------------------------------------------- clonar
+// ----------------------------------------------------------------- extraer los drums (4 sonidos de una vez)
+const gravity::SongMidi* GravityProcessor::midiFor(int type, int idx) {
+    auto& mc = midiCache[type];
+    auto it = mc.find(idx);
+    if (it == mc.end()) {
+        gravity::CloneResult c;
+        {
+            const juce::ScopedLock sl(lock);
+            if (idx < 0 || idx >= (int)slotCands[type].size()) return nullptr;
+            c = slotCands[type][(size_t)idx];
+        }
+        gravity::SongMidi tmp;
+        const gravity::Song& src = drumsSong ? *drumsSong : *song;
+        const bool ok = gravity::songMidi(src, c, (gravity::SoundType)type, tmp);
+        it = mc.emplace(idx, std::make_pair(ok, std::move(tmp))).first;
+    }
+    return it->second.first ? &it->second.second : nullptr;
+}
+
 void GravityProcessor::doClone() {
     if (!song) { setStatus(Status::Error, "Primero suelta una cancion sobre la onda."); return; }
     setStatus(Status::Cloning);
-    auto res = cloneCandidates(*song, (SoundType)soundType.load(), qualityMax ? Quality::Max : Quality::Fast, 50,
-                               [this](float v) { return progressCb(Status::Cloning, v); });
-    if (res.empty() || !res[0].ok) {
-        setStatus(Status::Ready, res.empty() ? juce::String("No se pudo clonar.") : juce::String::fromUTF8(res[0].message.c_str()));
-        return;
+    const bool wantAi = useAi.load() && AiDrums::runtimeAvailable();
+    float base = 0.f;                                   // la IA ocupa la primera parte de la barra
+    juce::String aiNote;
+    bool aiOk = false;
+    if (wantAi) {
+        if (!drumsFull) {
+            auto out = std::make_unique<AudioBuf>();
+            juce::String err;
+            {
+                const juce::ScopedLock sl(lock);
+                view.message = juce::String::fromUTF8("Aislando los drums con IA…");
+            }
+            publish();
+            const bool ok = fullIn && AiDrums::separate(*fullIn, *out, [this](float v) { return progressCb(Status::Cloning, 0.55f * v); }, err);
+            if (cancelFlag.load()) { setStatus(Status::Ready, juce::String::fromUTF8("Cancelado.")); return; }
+            if (ok) { drumsFull = std::move(out); drumsSong.reset(); }
+            else aiNote = juce::String::fromUTF8("IA no disponible (") + err + juce::String::fromUTF8("): se usó el método clásico. ");
+        }
+        if (drumsFull && !drumsSong) {
+            auto ds = std::make_shared<Song>();
+            if (makeDrumsSong(*song, *drumsFull, *ds, [this](float v) { return progressCb(Status::Cloning, 0.55f + 0.05f * v); })) drumsSong = ds;
+            else aiNote = juce::String::fromUTF8("No pude usar la bateria aislada por IA: método clásico. ");
+        }
+        aiOk = drumsSong != nullptr;
+        base = aiOk ? 0.6f : 0.f;
     }
-    writeReport(res);
+    const Song& work = aiOk ? *drumsSong : *song;
+    const Quality q = qualityMax ? Quality::Max : Quality::Fast;
+    std::vector<CloneResult> res[4];
+    int okCount = 0;
+    juce::String firstMsg;
+    for (int t = 0; t < 4; ++t) {
+        const float lo = base + (1.f - base) * (float)t / 4.f, span = (1.f - base) / 4.f;
+        res[t] = cloneCandidates(work, (SoundType)t, q, 10, [this, lo, span](float v) { return progressCb(Status::Cloning, lo + span * v); });
+        if (cancelFlag.load()) { setStatus(Status::Ready, juce::String::fromUTF8("Cancelado.")); return; }
+        if (!res[t].empty() && res[t][0].ok) ++okCount;
+        else if (firstMsg.isEmpty() && !res[t].empty()) firstMsg = juce::String::fromUTF8(res[t][0].message.c_str());
+        if (res[t].size() > 10) res[t].resize(10);
+    }
+    if (okCount == 0) { setStatus(Status::Ready, firstMsg.isEmpty() ? juce::String("No se pudo extraer los drums.") : firstMsg); return; }
+    writeReport(res[soundType.load()], aiOk);
+    int active;
     {
         const juce::ScopedLock sl(lock);
-        cands = std::move(res);
+        for (int t = 0; t < 4; ++t) {
+            slotCands[t].clear();
+            if (!res[t].empty() && res[t][0].ok) slotCands[t] = std::move(res[t]);
+            slotIdx[t] = 0;
+        }
+        active = soundType.load();
+        if (slotCands[active].empty()) for (int t = 0; t < 4; ++t) if (!slotCands[t].empty()) { active = t; break; }
+        activeType = active;
+        soundType = active;
+        cands = slotCands[active];
         view.candIdx = 0;
-        synthCache.clear();
-        midiCache.clear();
+        view.extracted = true;
+        view.aiUsed = aiOk;
+    }
+    for (auto& m : synthCache) m.clear();
+    for (auto& m : midiCache) m.clear();
+    int hits[4] = {0, 0, 0, 0};
+    for (int t = 0; t < 4; ++t) {
+        const auto* sm = midiFor(t, 0);
+        hits[t] = sm ? sm->hits : 0;
+    }
+    {
+        const juce::ScopedLock sl(lock);
+        for (int t = 0; t < 4; ++t) view.typeHits[t] = hits[t];
+        view.message = aiNote;
+        aiMsg = aiNote;
     }
     doRender();
 }
 
 // Informe de diagnostico (texto corto en Documentos): permite ver que encontro el motor en una cancion real.
-void GravityProcessor::writeReport(const std::vector<gravity::CloneResult>& res) {
+void GravityProcessor::writeReport(const std::vector<gravity::CloneResult>& res, bool ai) {
     static const char* names[] = {"KICK", "SNARE", "CLAP", "HIHAT", "BAJO"};
     juce::String name, key;
     double bpm;
@@ -275,7 +374,7 @@ void GravityProcessor::writeReport(const std::vector<gravity::CloneResult>& res)
     juce::String r;
     r << "GRAVITY reporte v1\n";
     r << "cancion: " << name << " | bpm " << juce::String(bpm, 2) << " | escala " << key << "\n";
-    r << "tipo: " << names[soundType.load()] << " | candidatos: " << (int)res.size() << "\n";
+    r << "tipo: " << names[soundType.load()] << " | candidatos: " << (int)res.size() << " | drums por IA: " << (ai ? "si" : "no") << "\n";
     r << "bandas dB: 30-60,60-120,120-250,250-500,500-1k,1k-2k,2k-4k,4k-12k | env dB cada 10 ms\n";
     for (size_t k = 0; k < res.size() && k < 12; ++k) {
         const auto& c = res[k];
@@ -316,10 +415,13 @@ void GravityProcessor::doRender() {
     CloneResult c;
     Params p;
     std::vector<EqBand> e;
+    int type, candIndex;
     {
         const juce::ScopedLock sl(lock);
         if (cands.empty()) return;
-        c = cands[(size_t)std::min<int>(view.candIdx, (int)cands.size() - 1)];
+        type = activeType;
+        candIndex = std::min<int>(view.candIdx, (int)cands.size() - 1);
+        c = cands[(size_t)candIndex];
         p = params;
         e = eq;
     }
@@ -327,36 +429,28 @@ void GravityProcessor::doRender() {
     AudioBuf base = c.shot;
     bool synthOk = false;
     if (!useOriginal) {
-        int idx;
-        { const juce::ScopedLock sl(lock); idx = view.candIdx; }
-        auto it = synthCache.find(idx);
-        if (it == synthCache.end()) {
+        auto it = synthCache[type].find(candIndex);
+        if (it == synthCache[type].end()) {
             AudioBuf s2;
-            const auto st = (gravity::SoundType)soundType.load();
+            const auto st = (gravity::SoundType)type;
             bool ok = false;
             if (st == gravity::SoundType::Kick) ok = gravity::resynthKick(c.shot, s2);
             else if (st == gravity::SoundType::Bass) ok = c.rootMidi > 0 && gravity::resynthBass(c.shot, 440.0 * std::pow(2.0, (c.rootMidi - 69) / 12.0), s2);
             else ok = gravity::resynthNoise(c.shot, s2, st);
-            it = synthCache.emplace(idx, ok ? std::move(s2) : AudioBuf()).first;
+            it = synthCache[type].emplace(candIndex, ok ? std::move(s2) : AudioBuf()).first;
         }
         if (!it->second.empty()) { base = it->second; synthOk = true; }
+    }
+    // afinacion (TUNE): +-12 semitonos, subir el tono acorta el golpe
+    if (std::fabs(p.tune) > 0.001f) {
+        const double r = std::pow(2.0, (double)p.tune / 12.0);
+        base.l = dsp::resample(base.l, base.sr * r, (double)base.sr);
+        base.r = dsp::resample(base.r, base.sr * r, (double)base.sr);
     }
     // MIDI de toda la cancion para el candidato elegido (se guarda: no se repite al mover perillas)
     gravity::SongMidi sm;
     bool haveMidi = false;
-    {
-        int idx;
-        { const juce::ScopedLock sl(lock); idx = view.candIdx; }
-        const auto stt = (gravity::SoundType)soundType.load();
-        auto mit = midiCache.find(idx);
-        if (mit == midiCache.end()) {
-            gravity::SongMidi tmp;
-            const bool ok = song && stt != gravity::SoundType::Bass && gravity::songMidi(*song, c, stt, tmp);
-            mit = midiCache.emplace(idx, std::make_pair(ok, std::move(tmp))).first;
-        }
-        haveMidi = mit->second.first;
-        if (haveMidi) sm = mit->second.second;
-    }
+    if (const auto* mp = midiFor(type, candIndex)) { sm = *mp; haveMidi = true; }
     ShotParams sp;
     sp.clean = p.clean; sp.pan = p.pan; sp.attack = p.attack; sp.fadeIn = p.fadeIn; sp.fadeOut = p.fadeOut;
     sp.eq = e;
@@ -379,8 +473,8 @@ void GravityProcessor::doRender() {
         view.timeSec = c.timeSec;
         view.synthApplied = synthOk;
         view.shotMs = 1000.0 * (double)out.size() / out.sr;
-        view.message = juce::String::fromUTF8(c.message.c_str());
-        if (haveMidi) view.message = juce::String::fromUTF8("MIDI de la canción completa: ") + juce::String(sm.hits) + juce::String::fromUTF8(" golpes en ") + juce::String(sm.bars) + " compases";
+        view.message = aiMsg;
+        if (haveMidi) view.message = view.message + juce::String::fromUTF8("MIDI de la canción: ") + juce::String(sm.hits) + juce::String::fromUTF8(" golpes en ") + juce::String(sm.bars) + " compases";
         view.status = Status::Done;
         view.progress = 0.f;
         fillShotPeaks(out);
@@ -398,31 +492,47 @@ static juce::String safeName(const juce::String& s) {
 void GravityProcessor::writeExports() {
     static const char* names[] = {"KICK", "SNARE", "CLAP", "HIHAT", "BAJO"};
     AudioBuf out;
-    std::vector<Note> pat, fullPat;
-    int bars, fullBars;
+    std::vector<Note> pat;
+    int bars, type, idxOf[4];
     double bpm;
-    juce::String key, base;
-    int root;
+    bool extracted;
     {
         const juce::ScopedLock sl(lock);
         out = renderedShot;
         pat = view.pattern;
         bars = view.bars;
-        fullPat = view.fullNotes;
-        fullBars = view.fullBars;
         bpm = view.bpm;
-        key = view.keyText;
-        root = view.rootMidi;
+        type = activeType;
+        extracted = view.extracted;
+        for (int t = 0; t < 4; ++t) idxOf[t] = (t == activeType) ? view.candIdx : slotIdx[t];
     }
-    const int t = soundType.load();
-    base = "Gravity_" + juce::String(names[t]) + "_" + juce::String((int)std::lround(bpm)) + "bpm";
-    if (t == (int)SoundType::Bass && root >= 0) base += "_" + juce::String(noteName(root).c_str());
-    base = safeName(base);
+    const juce::String base = safeName("Gravity_" + juce::String(names[type]) + "_" + juce::String((int)std::lround(bpm)) + "bpm");
     const auto wav = exportDir.getChildFile(base + ".wav");
-    const auto mid = exportDir.getChildFile(base + (fullPat.empty() ? "" : "_cancion") + ".mid");
     writeWav24(wav.getFullPathName().toStdString(), out);
-    if (!fullPat.empty()) writeMidi(mid.getFullPathName().toStdString(), fullPat, fullBars, bpm, base.toStdString());
-    else writeMidi(mid.getFullPathName().toStdString(), pat, bars, bpm, base.toStdString());
+    // MIDI de toda la cancion con los 4 sonidos (una pista y un canal por sonido)
+    juce::File mid;
+    std::vector<gravity::MidiTrack> tracks;
+    int maxBars = 1;
+    if (extracted) {
+        for (int t = 0; t < 4; ++t) {
+            const auto* sm = midiFor(t, idxOf[t]);
+            if (!sm || sm->notes.empty()) continue;
+            gravity::MidiTrack tr;
+            tr.name = names[t];
+            tr.channel = t;
+            tr.notes = sm->notes;
+            for (auto& n : tr.notes) n.pitch = 60;
+            maxBars = std::max(maxBars, sm->bars);
+            tracks.push_back(std::move(tr));
+        }
+    }
+    if (!tracks.empty()) {
+        mid = exportDir.getChildFile(safeName("Gravity_DRUMS_" + juce::String((int)std::lround(bpm)) + "bpm") + "_cancion.mid");
+        gravity::writeMidiMulti(mid.getFullPathName().toStdString(), tracks, maxBars, bpm);
+    } else {
+        mid = exportDir.getChildFile(base + ".mid");
+        writeMidi(mid.getFullPathName().toStdString(), pat, bars, bpm, base.toStdString());
+    }
     {
         const juce::ScopedLock sl(lock);
         wavFile = wav;
@@ -441,7 +551,8 @@ void GravityProcessor::getStateInformation(juce::MemoryBlock& dest) {
     xml.setAttribute("hq", qualityMax.load());
     xml.setAttribute("orig", useOriginal.load());
     xml.setAttribute("clean", p.clean); xml.setAttribute("pan", p.pan); xml.setAttribute("attack", p.attack);
-    xml.setAttribute("fadeIn", p.fadeIn); xml.setAttribute("fadeOut", p.fadeOut);
+    xml.setAttribute("fadeIn", p.fadeIn); xml.setAttribute("fadeOut", p.fadeOut); xml.setAttribute("tune", p.tune);
+    xml.setAttribute("ai", useAi.load());
     for (auto& b : getEq()) {
         auto* x = xml.createNewChildElement("Band");
         x->setAttribute("t", b.type); x->setAttribute("f", b.freq); x->setAttribute("g", b.gainDb); x->setAttribute("q", b.q);
@@ -451,7 +562,9 @@ void GravityProcessor::getStateInformation(juce::MemoryBlock& dest) {
 void GravityProcessor::setStateInformation(const void* data, int size) {
     auto xml = getXmlFromBinary(data, size);
     if (!xml || !xml->hasTagName("GravityState")) return;
-    soundType = xml->getIntAttribute("type", 4);
+    soundType = std::min(3, std::max(0, xml->getIntAttribute("type", 0)));
+    activeType = soundType.load();
+    useAi = xml->getBoolAttribute("ai", true);
     dark = xml->getBoolAttribute("dark", false);
     qualityMax = xml->getBoolAttribute("hq", true);
     useOriginal = xml->getBoolAttribute("orig", false);
@@ -459,6 +572,7 @@ void GravityProcessor::setStateInformation(const void* data, int size) {
     p.clean = (float)xml->getDoubleAttribute("clean", 0); p.pan = (float)xml->getDoubleAttribute("pan", 0.5);
     p.attack = (float)xml->getDoubleAttribute("attack", 0); p.fadeIn = (float)xml->getDoubleAttribute("fadeIn", 0);
     p.fadeOut = (float)xml->getDoubleAttribute("fadeOut", 0.12);
+    p.tune = (float)xml->getDoubleAttribute("tune", 0.0);
     std::vector<EqBand> e;
     for (auto* x : xml->getChildWithTagNameIterator("Band"))
         if (e.size() < 8) e.push_back({x->getIntAttribute("t"), (float)x->getDoubleAttribute("f", 1000), (float)x->getDoubleAttribute("g"), (float)x->getDoubleAttribute("q", 1)});

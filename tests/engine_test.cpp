@@ -1,5 +1,8 @@
 // Prueba del motor con una cancion sintetica de contenido conocido.
 // Compilar: g++ -O2 -std=c++17 engine/*.cpp tests/engine_test.cpp -o engine_test
+#include <string>
+#include <iterator>
+#include <fstream>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -117,6 +120,20 @@ static double bestCorr(const std::vector<float>& a, const std::vector<float>& b,
 }
 
 int main(int argc, char** argv) {
+    {   // MIDI multipista: cabecera SMF formato 1, 3 pistas (conductor + 2 sonidos)
+        std::vector<gravity::MidiTrack> tr(2);
+        tr[0].name = "KICK"; tr[0].channel = 0; tr[0].notes = {{0, 1, 60, 100}, {8, 1, 60, 90}};
+        tr[1].name = "SNARE"; tr[1].channel = 1; tr[1].notes = {{4, 1, 60, 110}};
+        const std::string path = "/tmp/gravity_multi_test.mid";
+        const bool ok = gravity::writeMidiMulti(path, tr, 1, 120.0);
+        std::ifstream f(path, std::ios::binary);
+        std::vector<unsigned char> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        const bool hdr = b.size() > 14 && b[0] == 'M' && b[1] == 'T' && b[2] == 'h' && b[3] == 'd' && b[9] == 1 && b[11] == 3;
+        int trks = 0, ons1 = 0;
+        for (size_t i = 0; i + 3 < b.size(); ++i) if (b[i] == 'M' && b[i+1] == 'T' && b[i+2] == 'r' && b[i+3] == 'k') ++trks;
+        for (size_t i = 0; i + 2 < b.size(); ++i) if (b[i] == 0x91 && b[i+1] == 60) ++ons1;
+        std::printf("[midi multipista] escrito=%d cabecera=%d pistas=%d notas canal2=%d -> %s\n", ok, hdr, trks, ons1, (ok && hdr && trks == 3 && ons1 == 1) ? "OK" : "FALLA");
+    }
     const double BPM = 128.0;
     const int bars = 16;
     const double stepSec = 60.0 / BPM / 4.0;

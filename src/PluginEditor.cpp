@@ -7,11 +7,12 @@
 
 using namespace gravity;
 
-static const char* kTypeNames[5] = {"KICK", "SNARE", "CLAP", "HI-HAT", "BAJO"};
-static const char* kKnobNames[3] = {"CLEAN", "ATTACK", "PAN"};  // orden en pantalla: CLEAN, PAN, ATTACK (ver knobAt)
+static const char* kTypeNames[4] = {"KICK", "SNARE", "CLAP", "HI-HAT"};
+static const char* kKnobNames[4] = {"CLEAN", "ATTACK", "PAN", "TUNE"};
 
-// orden visual de las perillas: 0 CLEAN, 1 PAN, 2 ATTACK  -> id logico 0 clean, 1 pan, 2 attack
-static const char* kKnobLabel[3] = {"CLEAN", "PAN", "ATTACK"};
+// orden visual de las perillas (franja AJUSTES): 0 CLEAN, 1 PAN, 2 ATTACK, 3 TUNE
+static const char* kKnobLabel[4] = {"CLEAN", "PAN", "ATTACK", "TUNE"};
+static constexpr float kRowDy = 68.f;   // la segunda fila baja para dejar sitio a la franja AJUSTES
 
 GravityEditor::GravityEditor(GravityProcessor& p) : AudioProcessorEditor(&p), proc(p) {
     (void)kKnobNames;
@@ -24,14 +25,14 @@ GravityEditor::GravityEditor(GravityProcessor& p) : AudioProcessorEditor(&p), pr
     addChildComponent(editor);
     editor.setJustification(juce::Justification::centred);
     editor.setBorder(juce::BorderSize<int>(0));
-    editor.setInputRestrictions(5, "0123456789.-LRlr");
+    editor.setInputRestrictions(6, "0123456789.-+LRlr");
     editor.onReturnKey = [this] { finishEdit(true); };
     editor.onEscapeKey = [this] { finishEdit(false); };
     editor.onFocusLost = [this] { finishEdit(true); };
     setResizable(true, true);
-    setResizeLimits(480, 340, 1440, 1020);
-    getConstrainer()->setFixedAspectRatio(720.0 / 510.0);
-    setSize(720, 510);
+    setResizeLimits(480, 385, 1440, 1156);
+    getConstrainer()->setFixedAspectRatio(720.0 / 578.0);
+    setSize(720, 578);
     proc.onViewChanged = [this] { repaint(); };
     startTimerHz(30);
 }
@@ -119,41 +120,36 @@ void GravityEditor::strokedText(juce::Graphics& g, const juce::String& t, juce::
 
 // ------------------------------------------------------------------ geometria
 GravityEditor::Rc GravityEditor::rChip(int i) {
-    const float x0 = 375, y0 = 123, cw = (312.f - 40.f) / 6.f, rh = 61.f, gap = 8.f;
-    const float cs = cw + gap;
-    switch (i) {
-        case 0: return {x0, y0, 2 * cw + gap, rh};
-        case 1: return {x0 + 2 * cs, y0, 2 * cw + gap, rh};
-        case 2: return {x0 + 4 * cs, y0, 2 * cw + gap, rh};
-        case 3: return {x0, y0 + rh + gap, 3 * cw + 2 * gap, rh};
-        default: return {x0 + 3 * cs, y0 + rh + gap, 3 * cw + 2 * gap, rh};
-    }
+    const float cw = 152.f, rh = 61.f, gap = 8.f;
+    return {375.f + (float)(i % 2) * (cw + gap), 123.f + (float)(i / 2) * (rh + gap), cw, rh};
 }
-static float knobCx(int i) { return 31.f + 194.f / 3.f * ((float)i + 0.5f); }
-GravityEditor::Rc GravityEditor::rKnob(int i) { return {knobCx(i) - 12.f, 393.f, 24.f, 24.f}; }
-GravityEditor::Rc GravityEditor::rEqArrow() const {
-    const float cx = knobCx(1);
-    const bool center = std::abs(prm.pan - 0.5f) < 0.005f;
-    return center ? Rc(cx - 13.f, 421.f, 26.f, 10.f) : Rc(cx - 32.f, 421.f, 26.f, 10.f);
-}
-GravityEditor::Rc GravityEditor::rKnobValue(int i) const {
-    const float cx = knobCx(i);
-    if (i == 1) return {cx - 2.f, 418.f, 36.f, 15.f};
-    return {cx - 20.f, 418.f, 40.f, 15.f};
-}
+// franja AJUSTES (coordenadas absolutas): cuatro perillas CLEAN, PAN, ATTACK, TUNE
+static float groupX(int i) { return 124.f + 141.f * (float)i; }
+GravityEditor::Rc GravityEditor::rKnob(int i) { return {groupX(i) + 49.f, 298.f, 24.f, 24.f}; }
+GravityEditor::Rc GravityEditor::rKnobValue(int i) const { return {groupX(i) + 80.f, 301.5f, 50.f, 17.f}; }
+GravityEditor::Rc GravityEditor::rEqPill() { return {177.f, 297.f, 48.f, 18.f}; }
 float GravityEditor::eqX(float f) const { return 52.5f * (std::log10(std::max(20.f, f)) - 1.295f); }
 float GravityEditor::eqF(float x) const { return std::pow(10.f, 1.295f + x / 52.5f); }
 
-float GravityEditor::knobValue(int i) const { return i == 0 ? prm.clean : (i == 1 ? prm.pan : prm.attack); }
+float GravityEditor::knobValue(int i) const { return i == 0 ? prm.clean : (i == 1 ? prm.pan : (i == 2 ? prm.attack : (prm.tune + 12.f) / 24.f)); }
 void GravityEditor::setKnob(int i, float v) {
     v = juce::jlimit(0.f, 1.f, v);
-    if (i == 0) prm.clean = v; else if (i == 1) prm.pan = v; else prm.attack = v;
+    if (i == 0) prm.clean = v;
+    else if (i == 1) prm.pan = v;
+    else if (i == 2) prm.attack = v;
+    else prm.tune = (float)std::lround(v * 24.f - 12.f);   // al arrastrar salta de semitono en semitono
 }
 juce::String GravityEditor::knobText(int i) const {
     if (i == 1) {
         const int v = (int)std::lround((prm.pan - 0.5f) * 200.f);
         if (v == 0) return {};
         return (v < 0 ? "L" : "R") + juce::String(std::abs(v));
+    }
+    if (i == 3) {
+        const float t = prm.tune;
+        if (std::abs(t) < 0.005f) return "0 st";
+        juce::String n = std::abs(t - std::round(t)) < 0.005f ? juce::String((int)std::lround(std::abs(t))) : juce::String(std::abs(t), 1);
+        return (t > 0 ? "+" : "-") + n + " st";
     }
     return juce::String((int)std::lround(knobValue(i) * 100.f)) + "%";
 }
@@ -167,7 +163,7 @@ void GravityEditor::paint(juce::Graphics& g) {
     const Skin s = makeSkin();
     const auto v = proc.getView();
     juce::Path frame;
-    frame.addRoundedRectangle(0.f, 0.f, 720.f, 510.f, 20.f);
+    frame.addRoundedRectangle(0.f, 0.f, 720.f, 578.f, 20.f);
     g.setColour(s.bg);
     g.fillAll();
     g.saveState();
@@ -175,14 +171,18 @@ void GravityEditor::paint(juce::Graphics& g) {
     g.fillAll(s.bg);
     paintHeader(g, s);
     paintSong(g, s, v);
-    paintTypes(g, s);
+    paintTypes(g, s, v);
+    paintAdjust(g, s);
+    g.saveState();
+    g.addTransform(juce::AffineTransform::translation(0.f, kRowDy));   // segunda fila y pie, mas abajo
     paintShot(g, s, v);
     paintPattern(g, s, v);
     paintClone(g, s, v);
     paintFooter(g, s, v);
-    g.restoreState();
+    g.restoreState();   // traslacion
+    g.restoreState();   // recorte redondeado
     g.setColour(s.ink);
-    g.drawRoundedRectangle(2.f, 2.f, 716.f, 506.f, 18.f, 4.f);
+    g.drawRoundedRectangle(2.f, 2.f, 716.f, 574.f, 18.f, 4.f);
 }
 
 void GravityEditor::paintHeader(juce::Graphics& g, const Skin& s) {
@@ -277,13 +277,15 @@ void GravityEditor::paintSong(juce::Graphics& g, const Skin& s, const GravityPro
     g.drawText(v.keyText.isEmpty() ? juce::String::fromUTF8("—") : v.keyText, t2.reduced(10, 0), juce::Justification::centredRight, false);
 }
 
-void GravityEditor::paintTypes(juce::Graphics& g, const Skin& s) {
+void GravityEditor::paintTypes(juce::Graphics& g, const Skin& s, const GravityProcessor::View& v) {
     card(g, rTypesCard(), s);
     g.setColour(s.text);
     g.setFont(bodyFont(15.f));
-    g.drawText("TIPO DE SONIDO", Rc(375, 93, 200, 22), juce::Justification::centredLeft, false);
+    g.drawText(juce::String::fromUTF8("DRUMS EXTRAÍDOS"), Rc(375, 93, 200, 22), juce::Justification::centredLeft, false);
+    pill(g, Rc(687.f - 124.f, 94.f, 124.f, 20.f), juce::Colour(0xFFCCFF00), juce::Colour(0xFF0A0A0A), 2.f,
+         v.extracted ? juce::String::fromUTF8("4 SONIDOS LISTOS") : juce::String("SIN EXTRAER"), 11.f, juce::Colour(0xFF0A0A0A));
     const int sel = proc.getType();
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 4; ++i) {
         Rc r = rChip(i);
         const bool on = i == sel;
         const float sh = on ? 5.f : 3.f;
@@ -295,8 +297,41 @@ void GravityEditor::paintTypes(juce::Graphics& g, const Skin& s) {
         g.setColour(s.ink);
         g.drawRoundedRectangle(r.reduced(1.5f), 10.5f, 3.f);
         g.setColour(on ? juce::Colour(0xFF0A0A0A) : s.chipFg);
-        g.setFont(bodyFont(i == 3 || i == 4 ? 20.f : 17.f));
-        g.drawText(kTypeNames[i], r, juce::Justification::centred, false);
+        g.setFont(bodyFont(20.f));
+        g.drawText(kTypeNames[i], Rc(r.getX(), r.getY() + 8.f, r.getWidth(), 28.f), juce::Justification::centred, false);
+        g.setFont(bodyFont(11.f));
+        const juce::String cnt = v.extracted ? juce::String(v.typeHits[i]) + " golpes" : juce::String::fromUTF8("— golpes");
+        g.drawText(cnt, Rc(r.getX(), r.getY() + 36.f, r.getWidth(), 16.f), juce::Justification::centred, false);
+    }
+}
+
+// Franja AJUSTES: CLEAN, PAN, ATTACK y TUNE (coordenadas absolutas, entre las dos filas)
+void GravityEditor::paintAdjust(juce::Graphics& g, const Skin& s) {
+    card(g, Rc(18, 284, 684, 52), s);
+    g.setColour(s.text);
+    g.setFont(bodyFont(14.f));
+    g.drawText("AJUSTES", Rc(32, 284, 80, 52), juce::Justification::centredLeft, false);
+    for (int i = 0; i < 4; ++i) {
+        const float gx = groupX(i);
+        g.setColour(s.text);
+        g.setFont(bodyFont(12.f));
+        g.drawText(kKnobLabel[i], Rc(gx, 284, 44, 52), juce::Justification::centredRight, false);
+        const auto kr = rKnob(i);
+        g.setColour(juce::Colour(0xFFCCFF00));
+        g.fillEllipse(kr);
+        g.setColour(s.ink);
+        g.drawEllipse(kr.reduced(1.5f), 3.f);
+        const float val = knobValue(i);
+        const float ang = juce::degreesToRadians(-135.f + 270.f * val);
+        g.setColour(juce::Colour(0xFF0A0A0A));
+        g.drawLine(kr.getCentreX(), kr.getCentreY(), kr.getCentreX() + std::sin(ang) * 9.f, kr.getCentreY() - std::cos(ang) * 9.f, 2.6f);
+        if (editing == i) continue;
+        const auto txt = knobText(i);
+        if (txt.isNotEmpty()) {
+            g.setColour(s.text);
+            g.setFont(bodyFont(12.f));
+            g.drawText(txt, rKnobValue(i), juce::Justification::centredLeft, false);
+        }
     }
 }
 
@@ -307,7 +342,7 @@ void GravityEditor::paintShot(juce::Graphics& g, const Skin& s, const GravityPro
     if (eqOpen) { paintEq(g, s); return; }
     g.setColour(s.text);
     g.setFont(bodyFont(14.f));
-    g.drawText("ONE-SHOT", Rc(31, 297, 80, 18), juce::Justification::centredLeft, false);
+    g.drawText("ONE-SHOT", Rc(31, 297, 66, 18), juce::Justification::centredLeft, false);
     // boton de escuchar
     const auto pb = rPlay();
     g.setColour(juce::Colour(0xFFCCFF00));
@@ -334,10 +369,6 @@ void GravityEditor::paintShot(juce::Graphics& g, const Skin& s, const GravityPro
         g.fillPath(l);
         g.fillPath(r);
     }
-    if (v.hasShot)
-        pill(g, rClean(), v.synthApplied ? juce::Colour(0xFFCCFF00) : s.chipBg, juce::Colour(0xFF0A0A0A), 2.f,
-             proc.getUseOriginal() ? "ORIG" : "LIMPIO", 9.f, v.synthApplied ? juce::Colour(0xFF0A0A0A) : s.chipFg);
-
     const auto well = rShotWell();
     g.setColour(s.well);
     g.fillRoundedRectangle(well, 10.f);
@@ -348,8 +379,8 @@ void GravityEditor::paintShot(juce::Graphics& g, const Skin& s, const GravityPro
     const float fiX = prm.fadeIn * 180.f, foX = (1.f - prm.fadeOut) * 180.f;
     // sombras de fade
     juce::Path sh1, sh2;
-    sh1.addTriangle(fx, fy, fx + fiX, fy, fx, fy + 44.f);
-    sh2.addTriangle(fx + foX, fy, fx + 180.f, fy, fx + 180.f, fy + 44.f);
+    sh1.addTriangle(fx, fy, fx + fiX, fy, fx, fy + 108.f);
+    sh2.addTriangle(fx + foX, fy, fx + 180.f, fy, fx + 180.f, fy + 108.f);
     g.setColour(s.fadeFill);
     if (fiX > 1) g.fillPath(sh1);
     if (foX < 179) g.fillPath(sh2);
@@ -358,56 +389,40 @@ void GravityEditor::paintShot(juce::Graphics& g, const Skin& s, const GravityPro
     const bool have = !v.shotPeaks.empty();
     for (int c = 0; c < 180; ++c) {
         const float val = have ? v.shotPeaks[(size_t)c] : 0.35f * std::sin(c * 0.25f) * std::exp(-c / 80.f);
-        const float x = fx + (float)c, y = fy + 22.f - val * 19.f;
+        const float x = fx + (float)c, y = fy + 54.f - val * 46.f;
         if (c == 0) wv.startNewSubPath(x, y); else wv.lineTo(x, y);
     }
     g.setColour(s.waveHit);
     g.strokePath(wv, juce::PathStrokeType(2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour(s.fadeLine);
-    g.drawLine(fx, fy + 44.f, fx + fiX, fy + 6.f, 1.5f);
-    g.drawLine(fx + foX, fy + 6.f, fx + 180.f, fy + 44.f, 1.5f);
+    g.drawLine(fx, fy + 108.f, fx + fiX, fy + 6.f, 1.5f);
+    g.drawLine(fx + foX, fy + 6.f, fx + 180.f, fy + 108.f, 1.5f);
     for (float hx : {fx + fiX, fx + foX}) {
         g.setColour(juce::Colour(0xFFCCFF00));
         g.fillEllipse(hx - 5.5f, fy + 0.5f, 11.f, 11.f);
         g.setColour(juce::Colour(0xFF0A0A0A));
         g.drawEllipse(hx - 5.5f, fy + 0.5f, 11.f, 11.f, 2.f);
     }
-    // perillas
-    for (int i = 0; i < 3; ++i) {
-        const float cx = knobCx(i);
-        g.setColour(s.text);
-        g.setFont(bodyFont(10.f));
-        g.drawText(kKnobLabel[i], Rc(cx - 30.f, 381.f, 60.f, 11.f), juce::Justification::centred, false);
-        const auto kr = rKnob(i);
-        g.setColour(juce::Colour(0xFFCCFF00));
-        g.fillEllipse(kr);
-        g.setColour(s.ink);
-        g.drawEllipse(kr.reduced(1.5f), 3.f);
-        const float val = knobValue(i);
-        const float ang = juce::degreesToRadians(-135.f + 270.f * val);
-        const float ax = kr.getCentreX() + std::sin(ang) * 9.f, ay = kr.getCentreY() - std::cos(ang) * 9.f;
-        g.setColour(juce::Colour(0xFF0A0A0A));
-        g.drawLine(kr.getCentreX(), kr.getCentreY(), ax, ay, 2.6f);
-        if (editing == i) continue;
-        const auto txt = knobText(i);
-        if (txt.isNotEmpty()) {
-            const auto vr = rKnobValue(i);
-            g.setColour(s.text);
-            g.setFont(bodyFont(11.f));
-            g.drawText(txt, vr, juce::Justification::centred, false);
-        }
-    }
-    // flecha del EQ (bajo PAN)
-    const auto ar = rEqArrow();
-    g.setColour(juce::Colour(0xFFCCFF00));
-    g.fillRoundedRectangle(ar, 5.f);
+    // pastilla LIMPIO / ORIG sobre la esquina del one-shot
+    if (v.hasShot)
+        pill(g, rClean(), v.synthApplied ? juce::Colour(0xFFCCFF00) : s.chipBg, juce::Colour(0xFF0A0A0A), 2.f,
+             proc.getUseOriginal() ? "ORIG" : "LIMPIO", 9.f, v.synthApplied ? juce::Colour(0xFF0A0A0A) : s.chipFg);
+    // pastilla EQ en el encabezado
+    const auto ar = rEqPill();
     g.setColour(s.ink);
-    g.drawRoundedRectangle(ar.reduced(1.f), 4.f, 2.f);
-    juce::Path chev;
-    chev.startNewSubPath(ar.getCentreX() - 3.f, ar.getCentreY() - 1.5f);
-    chev.lineTo(ar.getCentreX(), ar.getCentreY() + 1.8f);
-    chev.lineTo(ar.getCentreX() + 3.f, ar.getCentreY() - 1.5f);
+    g.fillRoundedRectangle(ar.translated(1.f, 1.f), 9.f);
+    g.setColour(juce::Colour(0xFFCCFF00));
+    g.fillRoundedRectangle(ar, 9.f);
+    g.setColour(s.ink);
+    g.drawRoundedRectangle(ar.reduced(1.f), 8.f, 2.f);
     g.setColour(juce::Colour(0xFF0A0A0A));
+    g.setFont(bodyFont(10.f));
+    g.drawText("EQ", Rc(ar.getX() + 8.f, ar.getY(), 20.f, ar.getHeight()), juce::Justification::centredLeft, false);
+    juce::Path chev;
+    const float ccx = ar.getRight() - 12.f, ccy = ar.getCentreY();
+    chev.startNewSubPath(ccx - 3.5f, ccy - 1.8f);
+    chev.lineTo(ccx, ccy + 2.f);
+    chev.lineTo(ccx + 3.5f, ccy - 1.8f);
     g.strokePath(chev, juce::PathStrokeType(1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
 
@@ -576,16 +591,24 @@ void GravityEditor::paintClone(juce::Graphics& g, const Skin& s, const GravityPr
     g.fillPath(star);
     g.setColour(juce::Colour(0xFF0A0A0A));
     g.strokePath(star, juce::PathStrokeType(2.f, juce::PathStrokeType::mitered));
-    juce::String label = busy ? juce::String((int)std::lround(v.progress * 100.f)) + "%" : juce::String("CLONAR");
-    auto f = titleFont(busy ? 30.f : 25.f);
-    const float w = textWidth(f, label), maxW = r.getWidth() - 26.f;
-    if (w > maxW) f = titleFont(25.f * maxW / w);
-    const float tw = textWidth(f, label);
-    strokedText(g, label, f, cx - tw / 2.f, r.getY() + 112.f, juce::Colour(0xFFF1F1EC), juce::Colour(0xFF0A0A0A), 5.f);
+    const float maxW = r.getWidth() - 26.f;
+    if (busy) {
+        const juce::String label = juce::String((int)std::lround(v.progress * 100.f)) + "%";
+        auto f = titleFont(30.f);
+        const float tw = textWidth(f, label);
+        strokedText(g, label, f, cx - tw / 2.f, r.getY() + 112.f, juce::Colour(0xFFF1F1EC), juce::Colour(0xFF0A0A0A), 5.f);
+    } else {
+        auto f = titleFont(22.f);
+        const float w = std::max(textWidth(f, "EXTRAER"), textWidth(f, "DRUMS"));
+        if (w > maxW) f = titleFont(22.f * maxW / w);
+        const float t1 = textWidth(f, "EXTRAER"), t2 = textWidth(f, "DRUMS");
+        strokedText(g, "EXTRAER", f, cx - t1 / 2.f, r.getY() + 100.f, juce::Colour(0xFFF1F1EC), juce::Colour(0xFF0A0A0A), 4.5f);
+        strokedText(g, "DRUMS", f, cx - t2 / 2.f, r.getY() + 126.f, juce::Colour(0xFFF1F1EC), juce::Colour(0xFF0A0A0A), 4.5f);
+    }
     if (busy) {
         g.setColour(juce::Colour(0xFF0A0A0A));
         g.setFont(bodyFont(10.f));
-        g.drawText(v.status == GravityProcessor::Status::Cloning ? juce::String::fromUTF8("CLONANDO · CLIC CANCELA") : juce::String::fromUTF8("ANALIZANDO · CLIC CANCELA"), Rc(r.getX() + 4.f, r.getBottom() - 30.f, r.getWidth() - 8.f, 14.f), juce::Justification::centred, false);
+        g.drawText(v.status == GravityProcessor::Status::Cloning ? juce::String::fromUTF8("AISLANDO DRUMS · CLIC CANCELA") : juce::String::fromUTF8("ANALIZANDO · CLIC CANCELA"), Rc(r.getX() + 4.f, r.getBottom() - 30.f, r.getWidth() - 8.f, 14.f), juce::Justification::centred, false);
     }
 }
 
@@ -598,17 +621,19 @@ void GravityEditor::paintFooter(juce::Graphics& g, const Skin& s, const GravityP
     juce::String t = juce::String::fromUTF8("SUELTA MP3 · FLAC · WAV SOBRE LA ONDA · LATENCIA 0 ms");
     using St = GravityProcessor::Status;
     if (v.status == St::Analyzing) t = juce::String::fromUTF8("ANALIZANDO LA CANCIÓN… ") + juce::String((int)std::lround(v.progress * 100.f)) + "%";
-    else if (v.status == St::Cloning) t = juce::String::fromUTF8("CLONANDO… ") + juce::String((int)std::lround(v.progress * 100.f)) + "%";
+    else if (v.status == St::Cloning) t = (v.message.isNotEmpty() ? v.message.toUpperCase() : juce::String::fromUTF8("AISLANDO LOS DRUMS…")) + " " + juce::String((int)std::lround(v.progress * 100.f)) + "%";
     else if (v.status == St::Error || (v.message.isNotEmpty() && v.status != St::Idle)) t = v.message.toUpperCase();
-    else if (v.status == St::Ready) t = juce::String::fromUTF8("LISTO · ELIGE UN SONIDO Y PULSA CLONAR");
+    else if (v.status == St::Ready) t = juce::String::fromUTF8("LISTO · PULSA EXTRAER DRUMS");
     else if (v.status == St::Done) {
         auto two = [](int x) { return juce::String(x).paddedLeft('0', 2); };
         juce::String src = v.single ? juce::String("GOLPE REAL EN ") + two((int)(v.timeSec / 60)) + ":" + two((int)std::fmod(v.timeSec, 60.0)) : juce::String("PROMEDIO DE VARIOS GOLPES");
-        t = src + juce::String::fromUTF8(" · ") + juce::String((int)std::lround(v.shotMs)) + juce::String::fromUTF8(" ms · ARRASTRA EL ONE-SHOT Y EL PATRÓN AL DAW");
+        t = src + juce::String::fromUTF8(" · ") + juce::String((int)std::lround(v.shotMs)) + juce::String::fromUTF8(" ms · ARRASTRA EL ONE-SHOT Y EL MIDI AL DAW");
     }
     g.setColour(s.footFg);
     g.setFont(bodyFont(12.f));
-    g.drawText(t, Rc(18, 479, 540, 22), juce::Justification::centredLeft, true);
+    g.drawText(t, Rc(18, 479, 420, 22), juce::Justification::centredLeft, true);
+    const juce::String aiText = !v.aiAvailable ? juce::String::fromUTF8("SIN IA · CLÁSICO") : (v.aiActive ? juce::String::fromUTF8("IA: ACTIVADA") : juce::String::fromUTF8("IA: APAGADA"));
+    pill(g, rAi(), v.aiAvailable && v.aiActive ? juce::Colour(0xFFCCFF00) : s.chipBg, juce::Colour(0xFF0A0A0A), 2.f, aiText, 11.f, v.aiAvailable && v.aiActive ? juce::Colour(0xFF0A0A0A) : s.chipFg);
     pill(g, rQuality(), juce::Colour(0xFFCCFF00), juce::Colour(0xFF0A0A0A), 2.f, proc.isQualityMax() ? "CALIDAD MAX" : juce::String::fromUTF8("CALIDAD RÁPIDA"), 12.f, juce::Colour(0xFF0A0A0A));
     g.setColour(s.footFg);
     g.drawLine(696.f, 497.f, 684.f + 14.f, 485.f, 2.5f);
@@ -647,7 +672,7 @@ void GravityEditor::startEdit(int k) {
     editor.setColour(juce::TextEditor::outlineColourId, juce::Colour(0xFF0A0A0A));
     editor.setColour(juce::TextEditor::focusedOutlineColourId, juce::Colour(0xFFCCFF00));
     juce::String txt = knobText(k);
-    editor.setText(k == 1 ? txt : txt.removeCharacters("%"), false);
+    editor.setText(k == 1 ? txt : (k == 3 ? txt.removeCharacters(" st") : txt.removeCharacters("%")), false);
     editor.setVisible(true);
     editor.grabKeyboardFocus();
     editor.selectAll();
@@ -664,6 +689,8 @@ void GravityEditor::finishEdit(bool apply) {
             float n = txt.removeCharacters("LR").getFloatValue();
             if (txt.startsWithChar('L') || txt.startsWithChar('-')) n = -std::abs(n);
             setKnob(1, 0.5f + juce::jlimit(-100.f, 100.f, n) / 200.f);
+        } else if (k == 3) {
+            prm.tune = juce::jlimit(-12.f, 12.f, txt.removeCharacters("ST ").getFloatValue());   // se aceptan decimales al escribir
         } else setKnob(k, juce::jlimit(0.f, 100.f, txt.getFloatValue()) / 100.f);
         commitParams();
     }
@@ -672,23 +699,33 @@ void GravityEditor::finishEdit(bool apply) {
 
 void GravityEditor::mouseDown(const juce::MouseEvent& e) {
     if (editing >= 0) finishEdit(true);
-    const P p(toDesign((float)e.x), toDesign((float)e.y));
+    const P pa(toDesign((float)e.x), toDesign((float)e.y));   // coordenadas absolutas
+    const P p(pa.x, pa.y - kRowDy);                           // segunda fila y pie (coordenadas 'antiguas')
     downPos = e.getPosition();
     drag = Drag::None;
     exported = false;
     const auto v = proc.getView();
 
-    if (rSkin().contains(p)) { proc.setDark(!proc.isDark()); repaint(); return; }
+    if (rSkin().contains(pa)) { proc.setDark(!proc.isDark()); repaint(); return; }
+    for (int i = 0; i < 4; ++i)
+        if (rChip(i).contains(pa)) { proc.setType(i); repaint(); return; }
+    if (rSongWell().contains(pa)) { openChooser(); return; }
+    // franja AJUSTES
+    if (rStrip().contains(pa)) {
+        for (int i = 0; i < 4; ++i) {
+            if (!knobText(i).isEmpty() && rKnobValue(i).contains(pa)) { startEdit(i); return; }
+            if (rKnob(i).expanded(6.f).contains(pa)) { drag = Drag::Knob; dragIdx = i; dragY0 = (float)e.y; dragV0 = knobValue(i); return; }
+        }
+        return;
+    }
     if (rQuality().contains(p)) { proc.setQualityMax(!proc.isQualityMax()); repaint(); return; }
-    for (int i = 0; i < 5; ++i)
-        if (rChip(i).contains(p)) { proc.setType(i); repaint(); return; }
+    if (rAi().contains(p)) { if (v.aiAvailable) proc.setUseAi(!proc.getUseAi()); repaint(); return; }
     if (rClone().contains(p)) {
         using St = GravityProcessor::Status;
         if (v.status == St::Analyzing || v.status == St::Cloning) proc.cancelWork();
         else proc.startClone();
         return;
     }
-    if (rSongWell().contains(p)) { openChooser(); return; }
 
     if (eqOpen) {
         for (int i = 0; i < 3; ++i)
@@ -728,11 +765,7 @@ void GravityEditor::mouseDown(const juce::MouseEvent& e) {
     if (rPlay().contains(p)) { proc.triggerPreview(!v.playing); return; }
     if (v.candCount > 1 && rCand().contains(p)) { proc.selectCandidate(v.candIdx + (p.x < rCand().getCentreX() ? -1 : 1)); return; }
     if (v.hasShot && rClean().contains(p)) { proc.setUseOriginal(!proc.getUseOriginal()); repaint(); return; }
-    if (rEqArrow().contains(p)) { eqOpen = true; repaint(); return; }
-    for (int i = 0; i < 3; ++i) {
-        if (!knobText(i).isEmpty() && rKnobValue(i).contains(p)) { startEdit(i); return; }
-        if (rKnob(i).expanded(6.f).contains(p)) { drag = Drag::Knob; dragIdx = i; dragY0 = (float)e.y; dragV0 = knobValue(i); return; }
-    }
+    if (rEqPill().contains(p)) { eqOpen = true; repaint(); return; }
     const auto in = rShotInner();
     const float fiX = in.getX() + prm.fadeIn * 180.f, foX = in.getX() + (1.f - prm.fadeOut) * 180.f;
     if (std::hypot(p.x - fiX, p.y - (in.getY() + 6.f)) < 9.f) { drag = Drag::FadeIn; return; }
@@ -743,7 +776,7 @@ void GravityEditor::mouseDown(const juce::MouseEvent& e) {
 }
 
 void GravityEditor::mouseDrag(const juce::MouseEvent& e) {
-    const P p(toDesign((float)e.x), toDesign((float)e.y));
+    const P p(toDesign((float)e.x), toDesign((float)e.y) - kRowDy);
     switch (drag) {
         case Drag::Knob: {
             const float fine = e.mods.isShiftDown() ? 0.25f : 1.f;
@@ -793,10 +826,11 @@ void GravityEditor::mouseUp(const juce::MouseEvent&) {
 }
 
 void GravityEditor::mouseDoubleClick(const juce::MouseEvent& e) {
-    const P p(toDesign((float)e.x), toDesign((float)e.y));
+    const P pa(toDesign((float)e.x), toDesign((float)e.y));
+    const P p(pa.x, pa.y - kRowDy);
+    for (int i = 0; i < 4; ++i)
+        if (rKnob(i).expanded(6.f).contains(pa)) { setKnob(i, (i == 1 || i == 3) ? 0.5f : 0.f); commitParams(); return; }
     if (eqOpen) return;
-    for (int i = 0; i < 3; ++i)
-        if (rKnob(i).expanded(6.f).contains(p)) { setKnob(i, i == 1 ? 0.5f : 0.f); commitParams(); return; }
     const auto in = rShotInner();
     if (std::abs(p.x - (in.getX() + prm.fadeIn * 180.f)) < 12.f && std::abs(p.y - in.getY()) < 14.f) { prm.fadeIn = 0.f; commitParams(); }
     else if (std::abs(p.x - (in.getX() + (1.f - prm.fadeOut) * 180.f)) < 12.f && std::abs(p.y - in.getY()) < 14.f) { prm.fadeOut = 0.12f; commitParams(); }
@@ -804,7 +838,7 @@ void GravityEditor::mouseDoubleClick(const juce::MouseEvent& e) {
 
 void GravityEditor::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) {
     if (!eqOpen || selBand < 0 || selBand >= (int)eq.size()) return;
-    const P p(toDesign((float)e.x), toDesign((float)e.y));
+    const P p(toDesign((float)e.x), toDesign((float)e.y) - kRowDy);
     if (!rEqCurve().contains(p)) return;
     auto& b = eq[(size_t)selBand];
     b.q = juce::jlimit(0.2f, 12.f, b.q * std::pow(1.15f, w.deltaY * 4.f));

@@ -60,6 +60,7 @@ struct Song {
     double regionStart = 0;  // segundos de la cancion original donde empieza mix
     SongInfo info;
     SeparatedSong sep;
+    bool drumsOnly = false;        // true: la mezcla ya es solo la bateria aislada por IA (no hay fondo que restar)
     std::vector<float> fullMono;   // la cancion completa (mono, mismo sr) para ubicar golpes en todo el tema
     bool ready = false;
 };
@@ -92,7 +93,7 @@ struct CloneResult {
 
 // Devuelve hasta maxCand candidatos ordenados por probabilidad (el primero es el mas probable).
 // Cuando la mezcla es densa el tipo puede confundirse: la interfaz deja elegir entre candidatos.
-std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quality q, int maxCand = 20, Progress cb = nullptr);
+std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quality q, int maxCand = 10, Progress cb = nullptr);
 // MIDI de TODA la cancion: ubica en la cancion completa cada golpe que se parece al one-shot elegido.
 // Los pasos son semicorcheas desde el inicio del compas que contiene el segundo 0; todos los tipos comparten ese origen.
 struct SongMidi {
@@ -136,6 +137,18 @@ AudioBuf renderShot(const AudioBuf& base, const ShotParams& p);
 // --------------------------------------------------------------- Archivos
 bool writeWav24(const std::string& path, const AudioBuf& a);
 bool readWav(const std::string& path, AudioBuf& out);  // PCM 16/24/32 y float (usado en pruebas)
+
+// Cancion con solo la bateria: reemplaza la mezcla analizada por la bateria aislada (misma region), recalcula la
+// separacion percusiva y el inicio de compas. Tempo y tonalidad se conservan de la cancion original.
+bool makeDrumsSong(const Song& base, const AudioBuf& drumsFull, Song& out, Progress cb);
+
+// MIDI de varias pistas (formato 1): una pista y un canal MIDI por sonido.
+struct MidiTrack {
+    std::string name;
+    int channel = 0;          // 0..15
+    std::vector<Note> notes;
+};
+bool writeMidiMulti(const std::string& path, const std::vector<MidiTrack>& tracks, int bars, double bpm);
 
 // MIDI: formato 0, 480 ppq. drumsPitch/bajo ya vienen en Note::pitch.
 bool writeMidi(const std::string& path, const std::vector<Note>& notes, int bars, double bpm,

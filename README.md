@@ -69,3 +69,12 @@ Revisa la licencia de cada peso antes de distribuirlo.
 - El patron del bucle que se ve en pantalla sale ahora de esos mismos golpes (sin falsos positivos del bajo).
 - Kick limpio: se conserva mas del click y de los agudos del golpe original.
 - Prueba en `tests/engine_test.cpp` (variables `REPEAT=6` para una cancion de 3 minutos, `MP3=1` para mp3 de 96 kbps).
+
+## Fase 8 — solo drums, 4 sonidos a la vez, IA, TUNE
+
+- **Un solo boton: EXTRAER DRUMS.** Analiza la cancion arrastrada y deja listos KICK, SNARE, CLAP y HI-HAT (10 candidatos de cada uno). Pulsar un boton cambia de sonido al instante, sin volver a analizar. Se quito el bajo.
+- **MIDI de toda la cancion con los 4 sonidos** en un solo archivo (formato 1, una pista y un canal MIDI por sonido, nota 60). Se arrastra al Channel Rack.
+- **TUNE** (franja AJUSTES): -12 a +12 semitonos; subir el tono acorta el golpe. Se aplica tambien al WAV exportado.
+- **IA (opcional): separador de bateria HT-Demucs en formato ONNX** (licencia MIT). El CMake descarga ONNX Runtime al configurar (si falla, el plugin se compila sin IA y usa el metodo clasico). El modelo (~316 MB) se descarga una sola vez a `%APPDATA%\Gravity\models` la primera vez que se pulsa EXTRAER DRUMS con la IA activada; tambien se puede dejar `htdemucs_ft_drums.onnx` junto al plugin. Si la IA falla, se usa el metodo clasico y el pie de la ventana lo avisa. Boton `IA: ACTIVADA/APAGADA` en el pie.
+- Con IA, el analisis de la cancion completa tarda mas (el modelo corre en CPU, por segmentos de 7.8 s con solape del 25 %).
+- Archivos nuevos: `src/AiDrums.h/.cpp`. El motor gana `makeDrumsSong`, `writeMidiMulti` y `Song::drumsOnly`.

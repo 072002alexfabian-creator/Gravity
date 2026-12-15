@@ -1032,7 +1032,7 @@ std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quali
                 if (R.seedStart.size() >= 64) break;
             }
         }
-        R.shot = stackMembers(src, members, L, type != SoundType::HiHat ? &song.sep.harm : nullptr, 240.0 / std::max(40.0, song.info.bpm) * src.sr);
+        R.shot = stackMembers(src, members, L, (type != SoundType::HiHat && !song.drumsOnly) ? &song.sep.harm : nullptr, 240.0 / std::max(40.0, song.info.bpm) * src.sr);
         finalizeShot(R.shot, cfg, true);
         R.hitsUsed = (int)members.size();
         R.confidence = (float)std::min(1.0, std::max(0.0, sumCorr / members.size())) * (0.5f + 0.5f * std::min(1.0f, members.size() / 6.0f));

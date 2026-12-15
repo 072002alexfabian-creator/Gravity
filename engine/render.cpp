@@ -244,4 +244,58 @@ bool writeMidi(const std::string& path, const std::vector<Note>& notes, int bars
     return (bool)o;
 }
 
+bool writeMidiMulti(const std::string& path, const std::vector<MidiTrack>& tracks, int bars, double bpm) {
+    const int PPQ = 480, STEP = PPQ / 4;
+    auto trackBytes = [&](const MidiTrack* tr, bool conductor) {
+        std::vector<uint8_t> t;
+        const std::string nm = conductor ? std::string("Gravity") : tr->name;
+        t.push_back(0x00); t.push_back(0xFF); t.push_back(0x03);
+        t.push_back((uint8_t)std::min<size_t>(nm.size(), 100));
+        t.insert(t.end(), nm.begin(), nm.begin() + std::min<size_t>(nm.size(), 100));
+        uint32_t last = 0;
+        if (conductor) {
+            const uint32_t us = (uint32_t)std::lround(60000000.0 / std::max(20.0, bpm));
+            t.insert(t.end(), {0x00, 0xFF, 0x51, 0x03, (uint8_t)(us >> 16), (uint8_t)(us >> 8), (uint8_t)us});
+            t.insert(t.end(), {0x00, 0xFF, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08});
+        } else {
+            struct Ev { uint32_t tick; int order; uint8_t a, b, c; };
+            std::vector<Ev> ev;
+            const uint8_t ch = (uint8_t)(tr->channel & 15);
+            for (const auto& nt : tr->notes) {
+                const uint32_t on = (uint32_t)(nt.step * STEP);
+                const uint32_t off = on + (uint32_t)std::max(1, nt.len) * STEP - 6;
+                const uint8_t p = (uint8_t)std::min(127, std::max(0, nt.pitch));
+                ev.push_back({on, 1, (uint8_t)(0x90 | ch), p, (uint8_t)std::min(127, std::max(1, nt.vel))});
+                ev.push_back({off, 0, (uint8_t)(0x80 | ch), p, 0});
+            }
+            std::sort(ev.begin(), ev.end(), [](const Ev& x, const Ev& y) { return x.tick != y.tick ? x.tick < y.tick : x.order < y.order; });
+            for (const auto& e : ev) {
+                vlq(t, e.tick - last);
+                last = e.tick;
+                t.push_back(e.a); t.push_back(e.b); t.push_back(e.c);
+            }
+        }
+        const uint32_t endTick = std::max<uint32_t>(last, (uint32_t)(std::max(1, bars) * 4 * PPQ));
+        vlq(t, endTick - last);
+        t.insert(t.end(), {0xFF, 0x2F, 0x00});
+        std::vector<uint8_t> chunk = {'M', 'T', 'r', 'k'};
+        const uint32_t L = (uint32_t)t.size();
+        chunk.insert(chunk.end(), {(uint8_t)(L >> 24), (uint8_t)(L >> 16), (uint8_t)(L >> 8), (uint8_t)L});
+        chunk.insert(chunk.end(), t.begin(), t.end());
+        return chunk;
+    };
+    const uint16_t n = (uint16_t)(tracks.size() + 1);
+    std::vector<uint8_t> f = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 1, (uint8_t)(n >> 8), (uint8_t)(n & 0xFF), (uint8_t)(PPQ >> 8), (uint8_t)(PPQ & 0xFF)};
+    auto c0 = trackBytes(nullptr, true);
+    f.insert(f.end(), c0.begin(), c0.end());
+    for (const auto& tr : tracks) {
+        auto c = trackBytes(&tr, false);
+        f.insert(f.end(), c.begin(), c.end());
+    }
+    std::ofstream o(path, std::ios::binary | std::ios::trunc);
+    if (!o) return false;
+    o.write((const char*)f.data(), (std::streamsize)f.size());
+    return (bool)o;
+}
+
 }  // namespace gravity

@@ -43,7 +43,7 @@ if(GRAVITY_BUILD_PLUGIN)
         VST3_CATEGORIES Instrument Synth
         COPY_PLUGIN_AFTER_BUILD FALSE)
 
-    target_sources(Gravity PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp)
+    target_sources(Gravity PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/AiDrums.cpp)
 
     # Fuentes graffiti opcionales: assets/fonts/TitanOne.ttf y LilitaOne.ttf
     set(_fonts ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/TitanOne.ttf ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/LilitaOne.ttf)
@@ -54,6 +54,35 @@ if(GRAVITY_BUILD_PLUGIN)
     else()
         message(STATUS "Gravity: sin fuentes en assets/fonts, se usara una tipografia del sistema")
         target_compile_definitions(Gravity PRIVATE GRAVITY_HAS_FONTS=0)
+    endif()
+
+    # ---- IA opcional: ONNX Runtime (se descarga al configurar; si falla, se compila sin IA) ----
+    set(GRAVITY_ORT_VER "1.20.1" CACHE STRING "Version de ONNX Runtime")
+    set(_ort_root ${CMAKE_BINARY_DIR}/ort/onnxruntime-win-x64-${GRAVITY_ORT_VER})
+    if(WIN32 AND NOT EXISTS ${_ort_root}/include/onnxruntime_c_api.h)
+        set(_ort_zip ${CMAKE_BINARY_DIR}/ort.zip)
+        file(DOWNLOAD
+            https://github.com/microsoft/onnxruntime/releases/download/v${GRAVITY_ORT_VER}/onnxruntime-win-x64-${GRAVITY_ORT_VER}.zip
+            ${_ort_zip} STATUS _ort_st TIMEOUT 180 TLS_VERIFY ON)
+        list(GET _ort_st 0 _ort_code)
+        if(_ort_code EQUAL 0)
+            file(ARCHIVE_EXTRACT INPUT ${_ort_zip} DESTINATION ${CMAKE_BINARY_DIR}/ort)
+        else()
+            message(WARNING "Gravity: no se pudo descargar ONNX Runtime (${_ort_st}); se compila sin IA")
+        endif()
+    endif()
+    if(WIN32 AND EXISTS ${_ort_root}/include/onnxruntime_c_api.h AND EXISTS ${_ort_root}/lib/onnxruntime.dll)
+        message(STATUS "Gravity: IA activada (ONNX Runtime ${GRAVITY_ORT_VER})")
+        target_include_directories(Gravity PRIVATE ${_ort_root}/include)
+        target_compile_definitions(Gravity PRIVATE GRAVITY_HAS_AI=1)
+        add_custom_command(TARGET Gravity_VST3 POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_ort_root}/lib/onnxruntime.dll $<TARGET_FILE_DIR:Gravity_VST3>)
+        if(EXISTS ${_ort_root}/lib/onnxruntime_providers_shared.dll)
+            add_custom_command(TARGET Gravity_VST3 POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_ort_root}/lib/onnxruntime_providers_shared.dll $<TARGET_FILE_DIR:Gravity_VST3>)
+        endif()
+    else()
+        target_compile_definitions(Gravity PRIVATE GRAVITY_HAS_AI=0)
     endif()
 
     target_compile_definitions(Gravity PUBLIC

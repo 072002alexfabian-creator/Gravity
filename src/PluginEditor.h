@@ -1,4 +1,4 @@
-// Gravity - interfaz (JUCE 8). Un solo componente dibujado a mano en coordenadas de diseno 720 x 510
+// Gravity - interfaz (JUCE 8). Un solo componente dibujado a mano en coordenadas de diseno 720 x 578
 // y escalado al tamano de la ventana (redimensionable con proporcion fija).
 #pragma once
 #include "PluginProcessor.h"
@@ -40,7 +40,8 @@ private:
 
     void paintHeader(juce::Graphics&, const Skin&);
     void paintSong(juce::Graphics&, const Skin&, const GravityProcessor::View&);
-    void paintTypes(juce::Graphics&, const Skin&);
+    void paintTypes(juce::Graphics&, const Skin&, const GravityProcessor::View&);
+    void paintAdjust(juce::Graphics&, const Skin&);
     void paintShot(juce::Graphics&, const Skin&, const GravityProcessor::View&);
     void paintEq(juce::Graphics&, const Skin&);
     void paintPattern(juce::Graphics&, const Skin&, const GravityProcessor::View&);
@@ -54,18 +55,21 @@ private:
     static Rc rTypesCard() { return {360, 78, 342, 190}; }
     static Rc rChip(int i);
     static Rc rShotCard() { return {18, 284, 220, 170}; }
-    static Rc rShotWell() { return {31, 319, 194, 58}; }
-    static Rc rShotInner() { return {38, 326, 180, 44}; }
-    static Rc rPlay() { return {103, 297, 18, 18}; }
-    static Rc rCand() { return {169, 298, 56, 16}; }
-    static Rc rClean() { return {125, 298, 40, 16}; }
-    static Rc rKnob(int i);
+    // las filas 2 y el pie usan coordenadas 'antiguas' y se dibujan desplazadas 68 px hacia abajo
+    static Rc rShotWell() { return {31, 319, 194, 122}; }
+    static Rc rShotInner() { return {38, 326, 180, 108}; }
+    static Rc rPlay() { return {98, 297, 18, 18}; }
+    static Rc rCand() { return {120, 298, 54, 16}; }
+    static Rc rClean() { return {41, 416, 44, 15}; }
+    static Rc rEqPill();
+    static Rc rAi() { return {448, 479, 110, 22}; }
+    static Rc rKnob(int i);          // franja AJUSTES (coordenadas absolutas)
     Rc rKnobValue(int i) const;
-    Rc rEqArrow() const;
     static Rc rPatCard() { return {250, 284, 316, 170}; }
     static Rc rRoll() { return {270, 328, 275, 66}; }
     static Rc rMidiPill() { return {263, 405, 290, 34}; }
     static Rc rClone() { return {578, 284, 124, 170}; }
+    static Rc rStrip() { return {18, 284, 684, 52}; }
     static Rc rQuality() { return {566, 479, 108, 22}; }
     // EQ
     static Rc rEqCurve() { return {64, 322, 158, 114}; }
