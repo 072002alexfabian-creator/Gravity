@@ -107,25 +107,49 @@ AudioBuf renderShot(const AudioBuf& base, const ShotParams& p) {
         const float gl = (float)(std::cos(th) * std::sqrt(2.0)), gr = (float)(std::sin(th) * std::sqrt(2.0));
         for (size_t i = 0; i < n; ++i) { o.l[i] *= gl; o.r[i] *= gr; }
     }
-    // FADES (+ micro-fades de seguridad contra clics)
+    // inicio sin clic: si el primer tramo no empieza en silencio, el corte se mueve al cruce por cero mas cercano (maximo 1.5 ms)
+    size_t off = 0;
+    if (p.zeroCross) {
+        const size_t lim = std::min<size_t>(n / 4, (size_t)(0.0015 * o.sr));
+        float pk = 1e-9f;
+        for (size_t i = 0; i < std::min<size_t>(n, (size_t)(0.02 * o.sr)); ++i) pk = std::max(pk, std::fabs(0.5f * (o.l[i] + o.r[i])));
+        if (std::fabs(0.5f * (o.l[0] + o.r[0])) > 0.02f * pk) {
+            for (size_t i = 1; i < lim; ++i) {
+                const float a0 = 0.5f * (o.l[i - 1] + o.r[i - 1]), a1 = 0.5f * (o.l[i] + o.r[i]);
+                if ((a0 <= 0.f && a1 > 0.f) || (a0 >= 0.f && a1 < 0.f)) { off = i; break; }
+            }
+        }
+        if (off > 0) {
+            o.l.erase(o.l.begin(), o.l.begin() + (long)off);
+            o.r.erase(o.r.begin(), o.r.begin() + (long)off);
+        }
+    }
+    const size_t m = o.size();
+    // FADES con curvatura ajustable (+ micro-fade de 1.5 ms contra clics)
     {
-        const long fi = std::max<long>(16, (long)std::lround(std::min(0.5f, std::max(0.f, p.fadeIn)) * n));
-        const long fo = std::max<long>(128, (long)std::lround(std::min(1.0f, std::max(0.f, p.fadeOut)) * n));
-        for (long i = 0; i < std::min<long>(fi, (long)n); ++i) {
-            const float g = (float)std::sin(dsp::kPi / 2.0 * (double)i / fi);
+        const float cv = std::min(1.f, std::max(0.f, p.fadeCurve));
+        auto shape = [&](double x) {   // x en 0..1 -> ganancia: mezcla entre recta, seno y curva exponencial
+            const double lin = x, sine = std::sin(dsp::kPi / 2.0 * x), expo = (std::exp(3.0 * x) - 1.0) / (std::exp(3.0) - 1.0);
+            return cv <= 0.5f ? lin + (sine - lin) * (cv / 0.5) : sine + (expo - sine) * ((cv - 0.5) / 0.5);
+        };
+        const long micro = std::max<long>(16, (long)(0.0015 * o.sr));
+        const long fi = std::max<long>(micro, (long)std::lround(std::min(0.5f, std::max(0.f, p.fadeIn)) * m));
+        const long fo = std::max<long>(128, (long)std::lround(std::min(1.0f, std::max(0.f, p.fadeOut)) * m));
+        for (long i = 0; i < std::min<long>(fi, (long)m); ++i) {
+            const float g = (float)shape((double)i / fi);
             o.l[(size_t)i] *= g; o.r[(size_t)i] *= g;
         }
-        for (long i = 0; i < std::min<long>(fo, (long)n); ++i) {
-            const size_t idx = n - 1 - (size_t)i;
-            const float g = (float)std::sin(dsp::kPi / 2.0 * (double)i / fo);
+        for (long i = 0; i < std::min<long>(fo, (long)m); ++i) {
+            const size_t idx = m - 1 - (size_t)i;
+            const float g = (float)shape((double)i / fo);
             o.l[idx] *= g; o.r[idx] *= g;
         }
     }
     if (p.normalize) {
         float pk = 1e-9f;
-        for (size_t i = 0; i < n; ++i) pk = std::max(pk, std::max(std::fabs(o.l[i]), std::fabs(o.r[i])));
-        const float g = 0.944f / pk;  // -0.5 dBFS
-        for (size_t i = 0; i < n; ++i) { o.l[i] *= g; o.r[i] *= g; }
+        for (size_t i = 0; i < m; ++i) pk = std::max(pk, std::max(std::fabs(o.l[i]), std::fabs(o.r[i])));
+        const float g = (float)std::pow(10.0, (double)p.normDb / 20.0) / pk;
+        for (size_t i = 0; i < m; ++i) { o.l[i] *= g; o.r[i] *= g; }
     }
     return o;
 }

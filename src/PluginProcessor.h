@@ -29,7 +29,7 @@ public:
         int typeHits[4] = {0, 0, 0, 0};            // golpes de cada sonido en toda la cancion (0 = aun sin extraer)
         bool extracted = false;                    // los 4 sonidos ya estan listos
         bool aiUsed = false;                       // la bateria se aislo con IA
-        bool aiActive = true;                      // opcion IA activada
+        bool aiActive = false;                      // opcion IA activada
         bool aiAvailable = false;                  // hay runtime de IA en esta compilacion
         float confidence = 0.f;
         juce::String wavName, midiName;
@@ -82,7 +82,7 @@ public:
     juce::File getMidiFile() const;
 
     // parametros del one-shot (0..1 salvo EQ). Cada cambio re-renderiza en el hilo de trabajo.
-    struct Params { float clean = 0.f, pan = 0.5f, attack = 0.f, fadeIn = 0.f, fadeOut = 0.12f, tune = 0.f; };   // tune en semitonos (-12..12)
+    struct Params { float clean = 0.f, pan = 0.5f, attack = 0.f, fadeIn = 0.f, fadeOut = 0.12f, tune = 0.f, synth = 0.f; };   // tune en semitonos (-12..12)
     Params getParams() const;
     void setParams(const Params& p);
     std::vector<gravity::EqBand> getEq() const;
@@ -128,7 +128,7 @@ private:
     std::vector<gravity::EqBand> eq;
 
     std::atomic<int> soundType{0};
-    std::atomic<bool> qualityMax{true}, dark{false}, cancelFlag{false}, useOriginal{false}, useAi{true};
+    std::atomic<bool> qualityMax{true}, dark{false}, cancelFlag{false}, useOriginal{true}, useAi{false};   // por defecto se usa el sonido REAL de la cancion (el sintetico suena a otra bateria)   // la IA es opcional (descarga 316 MB y es lenta en CPU)
     std::map<int, gravity::AudioBuf> synthCache[4];      // por sonido y candidato (hilo de trabajo)
     std::map<int, std::pair<bool, gravity::SongMidi>> midiCache[4];   // MIDI de toda la cancion por sonido y candidato (hilo de trabajo)
     const gravity::SongMidi* midiFor(int type, int idx);   // calcula o recupera (hilo de trabajo)

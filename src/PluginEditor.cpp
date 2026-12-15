@@ -406,7 +406,7 @@ void GravityEditor::paintShot(juce::Graphics& g, const Skin& s, const GravityPro
     // pastilla LIMPIO / ORIG sobre la esquina del one-shot
     if (v.hasShot)
         pill(g, rClean(), v.synthApplied ? juce::Colour(0xFFCCFF00) : s.chipBg, juce::Colour(0xFF0A0A0A), 2.f,
-             proc.getUseOriginal() ? "ORIG" : "LIMPIO", 9.f, v.synthApplied ? juce::Colour(0xFF0A0A0A) : s.chipFg);
+             prm.synth < 0.01f ? "REAL" : (prm.synth > 0.99f ? "SINT." : "MIX"), 9.f, v.synthApplied ? juce::Colour(0xFF0A0A0A) : s.chipFg);
     // pastilla EQ en el encabezado
     const auto ar = rEqPill();
     g.setColour(s.ink);
@@ -764,7 +764,7 @@ void GravityEditor::mouseDown(const juce::MouseEvent& e) {
     // tarjeta del one-shot
     if (rPlay().contains(p)) { proc.triggerPreview(!v.playing); return; }
     if (v.candCount > 1 && rCand().contains(p)) { proc.selectCandidate(v.candIdx + (p.x < rCand().getCentreX() ? -1 : 1)); return; }
-    if (v.hasShot && rClean().contains(p)) { proc.setUseOriginal(!proc.getUseOriginal()); repaint(); return; }
+    if (v.hasShot && rClean().contains(p)) { prm.synth = prm.synth < 0.5f ? 1.f : 0.f; commitParams(); return; }
     if (rEqPill().contains(p)) { eqOpen = true; repaint(); return; }
     const auto in = rShotInner();
     const float fiX = in.getX() + prm.fadeIn * 180.f, foX = in.getX() + (1.f - prm.fadeOut) * 180.f;

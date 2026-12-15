@@ -214,7 +214,7 @@ bool analyzeSong(const AudioBuf& input, Quality q, Song& out, Progress cb, std::
     if (!report(0.06f)) { error = "Cancelado."; return false; }
 
     // region mas activa
-    const double maxSec = (q == Quality::Max) ? 120.0 : 45.0;
+    const double maxSec = (q == Quality::Max) ? 420.0 : 150.0;   // casi siempre se analiza la cancion completa
     size_t startSample = 0, lenSamples = input.size();
     if (input.seconds() > maxSec + 1.0) {
         const int W = (int)(maxSec * input.sr / hop);

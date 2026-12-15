@@ -129,7 +129,10 @@ struct ShotParams {
     float fadeIn = 0.f;    // fraccion de la duracion, 0..0.5
     float fadeOut = 0.12f; // fraccion de la duracion, 0..1
     std::vector<EqBand> eq;  // hasta 8
-    bool normalize = true;   // pico a -0.5 dBFS
+    bool normalize = true;   // pico a normDb
+    float normDb = -0.5f;    // nivel de normalizacion por pico (dBFS)
+    float fadeCurve = 0.5f;  // 0 = lineal, 0.5 = seno (por defecto), 1 = muy curvo (exponencial)
+    bool zeroCross = true;   // el inicio se ajusta al cruce por cero mas cercano (sin clic)
 };
 
 AudioBuf renderShot(const AudioBuf& base, const ShotParams& p);

@@ -807,7 +807,7 @@ std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quali
     auto report = [&](float v) { if (cb) cb(v); };
     const int sr = song.mix.sr;
     const bool max = (q == Quality::Max);
-    const size_t kMax = max ? 24 : 8;
+    const size_t kMax = (max ? 96 : 24);
     const TypeCfg cfg = cfgFor(type);
     maxCand = std::max(1, std::min(50, maxCand));
     report(0.05f);
@@ -927,7 +927,7 @@ std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quali
     std::vector<size_t> centers;
     for (size_t idx : order) {
         int best = -1;
-        float bs = 0.85f;
+        float bs = (type == SoundType::HiHat) ? 0.6f : 0.85f;   // los hi-hats (ruido) varian mas entre si
         for (size_t c = 0; c < centers.size(); ++c) {
             const float s = cosine(hits[idx].feat, hits[centers[c]].feat);
             if (s > bs) { bs = s; best = (int)c; }
@@ -971,7 +971,7 @@ std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quali
 
     // ---- construye un candidato a partir de un grupo
     std::map<int, std::vector<PatHit>> patCache;
-    auto fromCluster = [&](int mainC, int single = -1) -> CloneResult {
+    auto fromCluster = [&](int mainC, int single = -1, int part = 0, int parts = 1) -> CloneResult {
         CloneResult R;
         R.hitsFound = (int)peaks.size();
         std::vector<size_t> mi;
@@ -985,6 +985,11 @@ std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quali
             std::vector<size_t> pure;
             for (size_t idx : mi) if (hits[idx].purity >= 0.5f) pure.push_back(idx);
             if (pure.size() >= 3 && pure.size() * 2 >= mi.size()) mi = pure;
+        }
+        if (parts > 1 && single < 0) {   // variante: apilado de una parte de los golpes (reparto alterno, todas de calidad similar)
+            std::vector<size_t> sub;
+            for (size_t j = 0; j < mi.size(); ++j) if ((int)(j % (size_t)parts) == part) sub.push_back(mi[j]);
+            if (sub.size() >= 3) mi = sub;
         }
         // el patron usa todos los golpes parecidos, aunque vayan en capa con otro sonido
         std::vector<size_t> patIdx;
@@ -1012,7 +1017,7 @@ std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quali
         long maxAvail = 0;
         for (size_t a = 0; a < M; ++a) {
             const double c = (a == med) ? 1.0 : normCorr(&sig[(size_t)st[med]], &sig[(size_t)st[a]], G2);
-            if (M > 2 && c < 0.5) continue;
+            if (M > 2 && c < (type == SoundType::HiHat ? 0.05 : 0.5)) continue;   // el hi-hat es ruido: sus golpes se parecen poco entre si
             double xr = 0, rr = 0;
             for (long k = 0; k < G2; ++k) {
                 xr += (double)sig[(size_t)(st[a] + k)] * sig[(size_t)(st[med] + k)];
@@ -1071,16 +1076,25 @@ std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quali
     };
 
     // 1) apilado de los grupos mas probables (promedio de todos sus golpes)
-    const size_t nStack = std::min<size_t>(rankC.size(), 3);
+    // Con pocos candidatos (lo normal: 10) todos son variantes del MISMO sonido, el grupo dominante de la cancion:
+    // primero el apilado de todos sus golpes, luego tres apilados parciales y despues golpes reales sueltos.
+    const bool sameSound = maxCand <= 12;
+    const size_t nStack = sameSound ? 1 : std::min<size_t>(rankC.size(), 3);
     for (size_t i = 0; i < nStack && (int)out.size() < maxCand; ++i) {
         CloneResult R = fromCluster(rankC[i]);
         if (R.ok) out.push_back(std::move(R));
         report(0.4f + 0.2f * (float)(i + 1) / (float)nStack);
     }
+    if (sameSound && !out.empty()) {
+        for (int part = 0; part < 3 && (int)out.size() < maxCand; ++part) {
+            CloneResult R = fromCluster(rankC[0], -1, part, 3);
+            if (R.ok) out.push_back(std::move(R));
+        }
+    }
     // 2) golpes sueltos reales de la cancion, los mas aislados primero (como un selector de "golpes encontrados")
     if (maxCand > 3) {
         std::vector<size_t> pool;
-        for (size_t c = 0; c < std::min<size_t>(rankC.size(), maxCand > 24 ? 4 : 2); ++c)
+        for (size_t c = 0; c < std::min<size_t>(rankC.size(), sameSound ? 1 : (maxCand > 24 ? 4 : 2)); ++c)
             for (size_t idx = 0; idx < hits.size(); ++idx)
                 if (hits[idx].cluster == rankC[c] && hits[idx].avail > (long)(0.06 * sr)) pool.push_back(idx);
         auto score = [&](size_t i) {
@@ -1119,11 +1133,102 @@ std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quali
     return out;
 }
 
+struct MidiHit { double s; float g; };   // posicion en semicorcheas y ganancia relativa
+
+// A partir de los golpes ya detectados (en pasos de semicorchea): quita lo que cae fuera de la rejilla, cuantiza y arma el MIDI.
+static bool finishMidi(const Song& song, std::vector<MidiHit>& hs, SongMidi& out) {
+    const double stepDur = 60.0 / song.info.bpm / 4.0;
+    const double g0 = song.regionStart + song.info.gridOffset;
+    if (hs.empty()) return false;
+    // desfase tipico respecto de la rejilla; si la cancion esta cuantizada, lo que cae fuera de rejilla es casi seguro un falso positivo
+    std::vector<double> res;
+    for (auto& h : hs) res.push_back(h.s - std::round(h.s));
+    std::nth_element(res.begin(), res.begin() + res.size() / 2, res.end());
+    double shift = res[res.size() / 2];
+    if (std::fabs(shift) > 0.4) shift = 0;
+    size_t onGrid = 0;
+    for (auto& h : hs) if (std::fabs(h.s - shift - std::round(h.s - shift)) <= 0.3) ++onGrid;
+    if (onGrid * 10 >= hs.size() * 7) {
+        std::vector<MidiHit> keep;
+        for (auto& h : hs) if (std::fabs(h.s - shift - std::round(h.s - shift)) <= 0.3) keep.push_back(h);
+        hs.swap(keep);
+    }
+    const double s0 = (0.0 - g0) / stepDur - 4.0 * song.info.barPhase;
+    const long bar0 = (long)std::floor(s0 / 16.0);
+    std::vector<float> gs;
+    for (auto& h : hs) gs.push_back(h.g);
+    std::sort(gs.begin(), gs.end());
+    const float g95 = std::max(1e-9f, gs[(size_t)((gs.size() - 1) * 0.95)]);
+    std::map<long, Note> byStep;
+    for (auto& h : hs) {
+        const long rel = std::lround(h.s - shift) - 4L * song.info.barPhase - 16L * bar0;
+        if (rel < 0) continue;
+        Note n;
+        n.step = (int)rel; n.len = 1; n.pitch = 60;
+        n.vel = 60 + (int)std::lround(67.0 * std::min(1.0f, h.g / g95));
+        auto it = byStep.find(rel);
+        if (it == byStep.end() || it->second.vel < n.vel) byStep[rel] = n;
+    }
+    {   // el patron de bucle sale de los mismos golpes (ya sin falsos positivos)
+        std::vector<PatHit> ph;
+        for (auto& h : hs) ph.push_back({song.info.gridOffset + h.s * stepDur, h.g, 60, 0.0});
+        CloneResult tmp;
+        buildPattern(ph, song.info, false, 60, tmp);
+        out.loop = tmp.pattern;
+        out.loopBars = tmp.bars;
+    }
+    long maxStep = 0;
+    for (auto& kv : byStep) { out.notes.push_back(kv.second); maxStep = std::max(maxStep, kv.first); }
+    out.hits = (int)out.notes.size();
+    out.bars = (int)(maxStep / 16 + 1);
+    return out.hits > 0;
+}
+
+// Hi-hat: es ruido, su plantilla casi no correlaciona con otros golpes; se detecta por la subida de energia de la banda aguda.
+static bool hatMidi(const Song& song, const std::vector<float>& sig, SongMidi& out) {
+    const int sr = song.mix.sr;
+    const long N = (long)sig.size();
+    const long W = std::max(1L, (long)(0.002 * sr));
+    std::vector<float> env((size_t)N / (size_t)W + 1, 0.f);
+    for (long i = 0; i < N; ++i) env[(size_t)(i / W)] += sig[(size_t)i] * sig[(size_t)i];
+    for (auto& v : env) v = std::sqrt(v / (float)W);
+    const size_t M = env.size();
+    if (M < 64) return false;
+    // flujo de energia en dB (solo subidas) frente a la media de los 30 ms anteriores
+    std::vector<float> flux(M, 0.f);
+    const size_t back = 15;
+    for (size_t k = back; k < M; ++k) {
+        float m = 0.f;
+        for (size_t j = k - back; j < k; ++j) m += env[j];
+        m /= (float)back;
+        flux[k] = std::max(0.f, 20.f * std::log10((env[k] + 1e-7f) / (m + 1e-7f)));
+    }
+    std::vector<float> sorted(flux.begin(), flux.end());
+    std::sort(sorted.begin(), sorted.end());
+    const float medv = sorted[sorted.size() / 2], p90 = sorted[(size_t)((sorted.size() - 1) * 0.9)];
+    const float thr = std::max(3.0f, medv + 0.5f * (p90 - medv) + 1.5f);   // al menos +3 dB sobre lo reciente
+    const double stepDur = 60.0 / song.info.bpm / 4.0;
+    const size_t minSep = (size_t)std::max(1L, (long)(0.5 * stepDur * sr / W));   // no mas de un golpe por media semicorchea
+    const double g0 = song.regionStart + song.info.gridOffset;
+    std::vector<MidiHit> hs;
+    long lastK = -1000;
+    for (size_t k = back + 1; k + 2 < M; ++k) {
+        if (flux[k] < thr || flux[k] < flux[k - 1] || flux[k] < flux[k + 1]) continue;
+        if ((long)k - lastK < (long)minSep) continue;
+        lastK = (long)k;
+        float pk = 0.f;
+        for (size_t j = k; j < std::min(M, k + 4); ++j) pk = std::max(pk, env[j]);
+        const double t = (double)(k * (size_t)W) / sr;
+        hs.push_back({(t - g0) / stepDur, pk});
+    }
+    return finishMidi(song, hs, out);
+}
+
 // ------------------------------------------------------- MIDI de toda la cancion
 // Busca en la cancion completa los golpes que se parecen al one-shot elegido: correlacion cruzada normalizada (por FFT, muestra a
 // muestra) sobre la banda del tipo. Como el candidato puede traer restos de otros instrumentos, la plantilla se rehace con los
 // golpes del mismo grupo (semillas) apilados con media recortada, y con ella se vuelve a buscar en toda la cancion.
-bool songMidi(const Song& song, const CloneResult& cand, SoundType type, SongMidi& out) {
+static bool songMidiNcc(const Song& song, const CloneResult& cand, SoundType type, SongMidi& out) {
     out = SongMidi();
     if (!song.ready || song.fullMono.empty() || cand.shot.empty() || type == SoundType::Bass || song.info.bpm <= 0) return false;
     const int sr = song.mix.sr;
@@ -1260,8 +1365,7 @@ bool songMidi(const Song& song, const CloneResult& cand, SoundType type, SongMid
     }
     double et = 0;
     for (long i = 0; i < G; ++i) et += (double)tm[(size_t)i] * tm[(size_t)i];
-    struct H { double s; float g; };
-    std::vector<H> hs;
+    std::vector<MidiHit> hs;
     for (long k : pk) {
         if (ncc[(size_t)k] < thr) continue;
         const long pos = posOf(k);
@@ -1269,54 +1373,30 @@ bool songMidi(const Song& song, const CloneResult& cand, SoundType type, SongMid
         for (long i = 0; i < G; ++i) ab += (double)tm[(size_t)i] * sig[(size_t)(pos + i)];
         hs.push_back({stepOfPos(pos), (float)std::max(0.0, ab / (et + 1e-12))});
     }
-    if (hs.empty()) return false;
-    // desfase tipico respecto de la rejilla; si la cancion esta cuantizada, lo que cae fuera de rejilla es casi seguro un falso positivo
-    std::vector<double> res;
-    for (auto& h : hs) res.push_back(h.s - std::round(h.s));
-    std::nth_element(res.begin(), res.begin() + res.size() / 2, res.end());
-    double shift = res[res.size() / 2];
-    if (std::fabs(shift) > 0.4) shift = 0;
-    size_t onGrid = 0;
-    for (auto& h : hs) if (std::fabs(h.s - shift - std::round(h.s - shift)) <= 0.3) ++onGrid;
-    if (onGrid * 10 >= hs.size() * 7) {
-        std::vector<H> keep;
-        for (auto& h : hs) if (std::fabs(h.s - shift - std::round(h.s - shift)) <= 0.3) keep.push_back(h);
-        hs.swap(keep);
-    }
-    const double s0 = (0.0 - g0) / stepDur - 4.0 * song.info.barPhase;
-    const long bar0 = (long)std::floor(s0 / 16.0);
-    std::vector<float> gs;
-    for (auto& h : hs) gs.push_back(h.g);
-    std::sort(gs.begin(), gs.end());
-    const float g95 = std::max(1e-9f, gs[(size_t)((gs.size() - 1) * 0.95)]);
-    std::map<long, Note> byStep;
-    for (auto& h : hs) {
-        const long rel = std::lround(h.s - shift) - 4L * song.info.barPhase - 16L * bar0;
-        if (rel < 0) continue;
-        Note n;
-        n.step = (int)rel; n.len = 1; n.pitch = 60;
-        n.vel = 60 + (int)std::lround(67.0 * std::min(1.0f, h.g / g95));
-        auto it = byStep.find(rel);
-        if (it == byStep.end() || it->second.vel < n.vel) byStep[rel] = n;
-    }
-    {   // el patron de bucle sale de los mismos golpes (ya sin falsos positivos)
-        std::vector<PatHit> ph;
-        for (auto& h : hs) ph.push_back({song.info.gridOffset + h.s * stepDur, h.g, 60, 0.0});
-        CloneResult tmp;
-        buildPattern(ph, song.info, false, 60, tmp);
-        out.loop = tmp.pattern;
-        out.loopBars = tmp.bars;
-    }
-    long maxStep = 0;
-    for (auto& kv : byStep) { out.notes.push_back(kv.second); maxStep = std::max(maxStep, kv.first); }
-    out.hits = (int)out.notes.size();
-    out.bars = (int)(maxStep / 16 + 1);
-    return out.hits > 0;
+    return finishMidi(song, hs, out);
 }
 
 CloneResult cloneOneShot(const Song& song, SoundType type, Quality q, Progress cb) {
     auto v = cloneCandidates(song, type, q, 1, cb);
     return v.empty() ? CloneResult() : v[0];
+}
+
+// MIDI de toda la cancion. El hi-hat es ruido y su plantilla correlaciona poco: se calculan dos detecciones (por plantilla y por
+// subida de energia aguda) y se usa la de plantilla si encuentra una cantidad comparable; si no, la de energia.
+bool songMidi(const Song& song, const CloneResult& cand, SoundType type, SongMidi& out) {
+    if (type != SoundType::HiHat) return songMidiNcc(song, cand, type, out);
+    SongMidi a, b;
+    const bool oa = songMidiNcc(song, cand, type, a);
+    bool ob = false;
+    if (song.ready && !song.fullMono.empty() && song.info.bpm > 0) {
+        AudioBuf fb;
+        fb.sr = song.mix.sr; fb.l = song.fullMono; fb.r = fb.l;
+        ob = hatMidi(song, bandSignal(fb, type), b);
+    }
+    if (oa && (!ob || a.hits * 2 >= b.hits)) { out = std::move(a); return true; }
+    if (ob) { out = std::move(b); return true; }
+    out = SongMidi();
+    return false;
 }
 
 }  // namespace gravity

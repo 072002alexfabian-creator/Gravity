@@ -96,16 +96,29 @@ bool resynthKick(const AudioBuf& in, AudioBuf& out) {
         const double t = (double)i / sr;
         base[(size_t)i] = (float)(kickAmp(best, t) * std::sin(kickPhase(best, t)));
     }
+    // distorsion suave: se elige la cantidad que acerca el perfil por bandas (45 Hz - 1 kHz) al del golpe real, asi la sintesis
+    // lleva los armonicos del original y no solo la onda fundamental
     double bestDrive = 0, bestErr = 1e30;
-    for (double drive : {0.0, 0.8, 1.6, 2.4, 3.2, 4.4}) {
-        std::vector<float> y((size_t)T);
-        for (long i = 0; i < T; ++i) y[(size_t)i] = drive > 0 ? (float)(std::tanh(drive * base[(size_t)i]) / std::tanh(drive)) : base[(size_t)i];
-        double ab = 0, aa = 0;
-        for (long i = 0; i < T; ++i) { ab += (double)lp700[(size_t)i] * y[(size_t)i]; aa += (double)y[(size_t)i] * y[(size_t)i]; }
-        const double g = ab / (aa + 1e-12);
-        double err = 0;
-        for (long i = 0; i < T; ++i) { const double d = lp700[(size_t)i] - g * y[(size_t)i]; err += d * d; }
-        if (err < bestErr) { bestErr = err; bestDrive = drive; }
+    {
+        AudioBuf realW;
+        realW.sr = sr;
+        realW.l.assign(mono.begin(), mono.begin() + (long)std::min<long>(L, (long)(0.15 * sr)));
+        realW.r = realW.l;
+        std::vector<float> rb, re;
+        shotProfile(realW, rb, re);
+        const long W = std::min<long>(L, (long)(0.15 * sr));
+        for (double drive : {0.0, 0.8, 1.6, 2.4, 3.2, 4.4, 6.0, 8.0, 11.0}) {
+            AudioBuf y;
+            y.sr = sr;
+            y.l.resize((size_t)W);
+            for (long i = 0; i < W; ++i) y.l[(size_t)i] = drive > 0 ? (float)(std::tanh(drive * base[(size_t)i]) / std::tanh(drive)) : base[(size_t)i];
+            y.r = y.l;
+            std::vector<float> yb, ye;
+            shotProfile(y, yb, ye);
+            double err = 0;
+            for (int j = 1; j <= 5; ++j) err += std::fabs((double)(yb[(size_t)j] - rb[(size_t)j]));   // 60 Hz - 2 kHz
+            if (err < bestErr) { bestErr = err; bestDrive = drive; }
+        }
     }
     for (long i = 0; i < L; ++i) syn[(size_t)i] = bestDrive > 0 ? (float)(std::tanh(bestDrive * base[(size_t)i]) / std::tanh(bestDrive)) : base[(size_t)i];
     {   // ganancia de ajuste con el original (banda grave)

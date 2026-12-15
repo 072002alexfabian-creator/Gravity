@@ -242,7 +242,7 @@ void GravityProcessor::doLoad(const juce::File& f) {
     const bool ok = analyzeSong(in, qualityMax ? Quality::Max : Quality::Fast, *s, [this](float v) { return progressCb(Status::Analyzing, v); }, err);
     if (!ok) { setStatus(Status::Error, err.empty() ? "Analisis cancelado." : juce::String::fromUTF8(err.c_str())); return; }
     song = s;
-    fullIn = std::make_shared<AudioBuf>(std::move(in));
+    if (AiDrums::runtimeAvailable()) fullIn = std::make_shared<AudioBuf>(std::move(in));   // solo se guarda si la IA puede usarse (ahorra memoria)
     {
         const juce::ScopedLock sl(lock);
         view.bpm = s->info.bpm;
@@ -293,8 +293,9 @@ void GravityProcessor::doClone() {
     juce::String aiNote;
     bool aiOk = false;
     if (wantAi) {
-        if (!drumsFull) {
+        if (!drumsFull && !drumsSong) {
             // la IA solo trabaja sobre el tramo analizado (maximo 60 s): es lo que hace falta para clonar y evita esperas largas
+            if (!fullIn) { aiNote = juce::String::fromUTF8("Para usar la IA vuelve a soltar la canción. "); }
             const double sr = fullIn ? (double)fullIn->sr : 44100.0;
             const double segStart = std::max(0.0, song->regionStart);
             const long a = (long)(segStart * sr);
@@ -323,6 +324,7 @@ void GravityProcessor::doClone() {
             if (makeDrumsSong(*song, *drumsFull, drumsSegStart, *ds, [this](float v) { return progressCb(Status::Cloning, 0.55f + 0.05f * v); })) drumsSong = ds;
             else aiNote = juce::String::fromUTF8("No pude usar la bateria aislada por IA: método clásico. ");
         }
+        if (drumsSong) drumsFull.reset();   // la bateria aislada ya vive dentro de drumsSong: se libera la copia
         aiOk = drumsSong != nullptr;
         base = aiOk ? 0.6f : 0.f;
     }
@@ -360,6 +362,7 @@ void GravityProcessor::doClone() {
     }
     for (auto& m : synthCache) m.clear();
     for (auto& m : midiCache) m.clear();
+    if (!useAi.load()) fullIn.reset();   // memoria: la cancion completa solo se conserva si la IA puede volver a usarse
     int hits[4] = {0, 0, 0, 0};
     for (int t = 0; t < 4; ++t) {
         const auto* sm = midiFor(t, 0);
@@ -440,7 +443,7 @@ void GravityProcessor::doRender() {
     // se reconstruye limpio (sin melodia ni ruido de fondo) salvo que se pida el original
     AudioBuf base = c.shot;
     bool synthOk = false;
-    if (!useOriginal) {
+    if (p.synth > 0.001f) {   // SYNTH MIX: mezcla del golpe real con su version sintetica
         auto it = synthCache[type].find(candIndex);
         if (it == synthCache[type].end()) {
             AudioBuf s2;
@@ -451,7 +454,27 @@ void GravityProcessor::doRender() {
             else ok = gravity::resynthNoise(c.shot, s2, st);
             it = synthCache[type].emplace(candIndex, ok ? std::move(s2) : AudioBuf()).first;
         }
-        if (!it->second.empty()) { base = it->second; synthOk = true; }
+        if (!it->second.empty()) {
+            const AudioBuf& sy = it->second;
+            const size_t N = std::max(base.size(), sy.size());
+            AudioBuf mixd;
+            mixd.sr = base.sr;
+            mixd.l.assign(N, 0.f); mixd.r.assign(N, 0.f);
+            const float w = std::min(1.f, p.synth);
+            // la parte real se atenua con la mezcla y la sintetica entra con la misma energia aproximada
+            float eR = 1e-9f, eS = 1e-9f;
+            for (size_t i = 0; i < base.size(); ++i) eR += base.l[i] * base.l[i];
+            for (size_t i = 0; i < sy.size(); ++i) eS += sy.l[i] * sy.l[i];
+            const float gS = std::sqrt(eR / eS);
+            for (size_t i = 0; i < N; ++i) {
+                const float rl = i < base.size() ? base.l[i] : 0.f, rr = i < base.size() ? base.r[i] : 0.f;
+                const float sl = i < sy.size() ? sy.l[i] * gS : 0.f, sr2 = i < sy.size() ? sy.r[i] * gS : 0.f;
+                mixd.l[i] = rl * (1.f - w) + sl * w;
+                mixd.r[i] = rr * (1.f - w) + sr2 * w;
+            }
+            base = std::move(mixd);
+            synthOk = true;
+        }
     }
     // afinacion (TUNE): +-12 semitonos, subir el tono acorta el golpe
     if (std::fabs(p.tune) > 0.001f) {
@@ -563,7 +586,7 @@ void GravityProcessor::getStateInformation(juce::MemoryBlock& dest) {
     xml.setAttribute("hq", qualityMax.load());
     xml.setAttribute("orig", useOriginal.load());
     xml.setAttribute("clean", p.clean); xml.setAttribute("pan", p.pan); xml.setAttribute("attack", p.attack);
-    xml.setAttribute("fadeIn", p.fadeIn); xml.setAttribute("fadeOut", p.fadeOut); xml.setAttribute("tune", p.tune);
+    xml.setAttribute("fadeIn", p.fadeIn); xml.setAttribute("fadeOut", p.fadeOut); xml.setAttribute("tune", p.tune); xml.setAttribute("synth", p.synth);
     xml.setAttribute("ai", useAi.load());
     for (auto& b : getEq()) {
         auto* x = xml.createNewChildElement("Band");
@@ -576,15 +599,15 @@ void GravityProcessor::setStateInformation(const void* data, int size) {
     if (!xml || !xml->hasTagName("GravityState")) return;
     soundType = std::min(3, std::max(0, xml->getIntAttribute("type", 0)));
     activeType = soundType.load();
-    useAi = xml->getBoolAttribute("ai", true);
+    useAi = xml->getBoolAttribute("ai", false);
     dark = xml->getBoolAttribute("dark", false);
     qualityMax = xml->getBoolAttribute("hq", true);
-    useOriginal = xml->getBoolAttribute("orig", false);
+    useOriginal = xml->getBoolAttribute("orig", true);
     Params p;
     p.clean = (float)xml->getDoubleAttribute("clean", 0); p.pan = (float)xml->getDoubleAttribute("pan", 0.5);
     p.attack = (float)xml->getDoubleAttribute("attack", 0); p.fadeIn = (float)xml->getDoubleAttribute("fadeIn", 0);
     p.fadeOut = (float)xml->getDoubleAttribute("fadeOut", 0.12);
-    p.tune = (float)xml->getDoubleAttribute("tune", 0.0);
+    p.tune = (float)xml->getDoubleAttribute("tune", 0.0); p.synth = (float)xml->getDoubleAttribute("synth", 0.0);
     std::vector<EqBand> e;
     for (auto* x : xml->getChildWithTagNameIterator("Band"))
         if (e.size() < 8) e.push_back({x->getIntAttribute("t"), (float)x->getDoubleAttribute("f", 1000), (float)x->getDoubleAttribute("g"), (float)x->getDoubleAttribute("q", 1)});
