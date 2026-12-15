@@ -170,6 +170,15 @@ int main(int argc, char** argv) {
 
     AudioBuf song;
     song.sr = SR; song.l = L; song.r = R;
+    const int rep = getenv("REPEAT") ? std::max(1, atoi(getenv("REPEAT"))) : 1;   // cancion larga: el analisis cubre solo una region
+    if (rep > 1) {
+        const size_t one = (size_t)(bars * 16 * stepSec * SR);
+        song.l.clear(); song.r.clear();
+        for (int k = 0; k < rep; ++k) {
+            song.l.insert(song.l.end(), L.begin(), L.begin() + one);
+            song.r.insert(song.r.end(), R.begin(), R.begin() + one);
+        }
+    }
 
     if (getenv("MP3")) {   // calidad baja real: pasa la cancion por un mp3 de 96 kbps
         if (system("mkdir -p /tmp/gravity_test") != 0) return 2;
@@ -183,7 +192,7 @@ int main(int argc, char** argv) {
     const auto t0 = std::chrono::steady_clock::now();
     Song S;
     std::string err;
-    if (!analyzeSong(song, Quality::Max, S, nullptr, err)) { std::printf("FALLO analyzeSong: %s\n", err.c_str()); return 1; }
+    if (!analyzeSong(song, rep > 1 ? Quality::Fast : Quality::Max, S, nullptr, err)) { std::printf("FALLO analyzeSong: %s\n", err.c_str()); return 1; }
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::printf("Analisis: %.2f s para %.1f s de audio\n", secs, song.seconds());
     std::printf("Tempo: %.2f BPM (real %.1f) conf %.2f | grid %.4f s barPhase %d | tonalidad %s (real F# MENOR) corr %.2f\n",
@@ -205,10 +214,11 @@ int main(int argc, char** argv) {
     int fails = 0;
     for (auto& c : cases) {
         const auto t1 = std::chrono::steady_clock::now();
-        auto cands = cloneCandidates(S, c.t, Quality::Max, 20);
+        auto cands = cloneCandidates(S, c.t, Quality::Max, 50);
         const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
         std::printf("%-6s (%.2fs, %zu candidatos)\n", c.name, dt, cands.size());
         int bestRank = -1;
+        size_t bestCorrIdx = 0; double bestCorrVal = -2;
         for (size_t k = 0; k < cands.size(); ++k) {
             const CloneResult& r = cands[k];
             if (!r.ok) { std::printf("   #%zu FALLO: %s\n", k + 1, r.message.c_str()); continue; }
@@ -250,6 +260,7 @@ int main(int argc, char** argv) {
             std::printf("   #%zu corr=%.3f resid=%.1fdB | golpes %d usados %d | conf %.2f | %.0f ms | patron %d cmp similitud %.2f%s%s\n", k + 1, corr, resDb,
                         r.hitsFound, r.hitsUsed, r.confidence, 1000.0 * r.shot.size() / SR, r.bars, bestJ,
                         c.t == SoundType::Bass ? (" | raiz " + noteName(r.rootMidi)).c_str() : "", r.message.empty() ? "" : (" | " + r.message).c_str());
+            if (corr > bestCorrVal) { bestCorrVal = corr; bestCorrIdx = k; }
             if (corr >= 0.8 && bestJ >= 0.8 && bestRank < 0) bestRank = (int)k + 1;
             writeWav24(std::string("/tmp/gravity_test/") + c.name + "_c" + std::to_string(k + 1) + ".wav", r.shot);
             {
@@ -275,6 +286,51 @@ int main(int argc, char** argv) {
                 if (bad) { std::printf("   render con NaN!\n"); ++fails; }
                 writeWav24(std::string("/tmp/gravity_test/") + c.name + "_render.wav", rs);
             }
+        }
+        if (c.t != SoundType::Bass && !cands.empty()) {   // MIDI de toda la cancion contra la verdad
+            const size_t bi = bestRank > 0 ? (size_t)bestRank - 1 : bestCorrIdx;
+            SongMidi sm;
+            const auto tm0 = std::chrono::steady_clock::now();
+            const bool okm = songMidi(S, cands[bi], c.t, sm);
+            const double dtm = std::chrono::duration<double>(std::chrono::steady_clock::now() - tm0).count();
+            std::set<int> truth;
+            for (int b = 0; b < bars * rep; ++b)
+                for (int s = 0; s < 16; ++s) {
+                    bool on = false;
+                    if (c.t == SoundType::Kick) on = (s == 0 || s == 8) || (b % 2 == 0 && s == 6) || (b % 2 == 1 && s == 14);
+                    else if (c.t == SoundType::Snare) on = (s == 4 || s == 12);
+                    else if (c.t == SoundType::Clap) on = cSteps.count(s) > 0;
+                    else on = hSteps.count(s) > 0;
+                    if (on) truth.insert(b * 16 + s);
+                }
+            std::set<int> got;
+            for (auto& n : sm.notes) got.insert(n.step);
+            double bestF = 0; int bestSh = 0; int bi2 = 0, bg2 = 0;
+            for (int sh = -32; sh <= 32; sh += 4) {
+                int inter = 0;
+                for (int g : got) inter += (int)truth.count(g + sh);
+                const double pr = got.empty() ? 0 : (double)inter / got.size(), rc = (double)inter / truth.size();
+                const double f = pr + rc > 0 ? 2 * pr * rc / (pr + rc) : 0;
+                if (f > bestF) { bestF = f; bestSh = sh; bi2 = inter; bg2 = (int)got.size(); }
+            }
+            if (getenv("PATDBG")) { std::printf("      midi pasos:"); for (int g : got) std::printf(" %d", g); std::printf("\n"); }
+            {
+                std::set<int> lp;
+                for (auto& n : sm.loop) lp.insert(n.step);
+                const int PP = 16 * sm.loopBars;
+                double bj = 0;
+                for (int sh = 0; sh < PP; sh += 4) {
+                    std::set<int> ex;
+                    for (int p2 : c.steps) ex.insert(((p2 - sh) % PP + PP) % PP);
+                    int in2 = 0;
+                    for (int g : lp) in2 += (int)ex.count(g);
+                    bj = std::max(bj, (double)in2 / (double)(lp.size() + ex.size() - in2));
+                }
+                std::printf("   patron de bucle desde el MIDI completo: %d cmp, similitud %.2f\n", sm.loopBars, bj);
+                if (bj < 0.8) ++fails;
+            }
+            std::printf("   MIDI cancion completa: %s | %.2fs | %d golpes (verdad %zu) | aciertos %d | F1 %.2f (corrimiento %d pasos)\n", okm ? "ok" : "FALLO", dtm, bg2, truth.size(), bi2, bestF, bestSh);
+            if (!okm || bestF < 0.9) ++fails;
         }
         if (bestRank < 0) { std::printf("   -> NINGUN candidato correcto\n"); ++fails; }
         else std::printf("   -> candidato correcto: #%d\n", bestRank);

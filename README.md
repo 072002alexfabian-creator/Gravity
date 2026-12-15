@@ -54,3 +54,18 @@ Revisa la licencia de cada peso antes de distribuirlo.
 
 ## Estructura
 `engine/` motor C++17 sin dependencias (`synth.cpp` = bombo limpio) · `tests/engine_test.cpp` canción sintética y comprobaciones · `src/` procesador e interfaz JUCE · `CMakeLists.txt` · `.github/workflows/build.yml`.
+
+
+## Fase 7: MIDI de toda la cancion y 50 candidatos
+
+- **50 candidatos** por tipo (antes 20): los apilados mas probables y despues golpes reales sueltos de la cancion.
+- **MIDI de toda la cancion**: al elegir un candidato, el motor busca ese sonido en la cancion COMPLETA (no solo en la region
+  analizada) con correlacion cruzada por FFT, muestra a muestra. El MIDI que arrastras al Channel Rack es ese archivo
+  (`Gravity_<TIPO>_<bpm>bpm_cancion.mid`). Todos los tipos comparten el mismo origen de compases, asi que kick, snare, clap y
+  hi-hat quedan alineados entre si. El bajo, por ahora, sigue exportando el patron de bucle.
+- **Plantilla que se corrige sola**: antes de buscar, el motor rehace la plantilla apilando (media recortada) los golpes del
+  mismo grupo, para que restos de melodia o de otros instrumentos no la contaminen. No es una red neuronal; es aprendizaje
+  sobre la propia cancion.
+- El patron del bucle que se ve en pantalla sale ahora de esos mismos golpes (sin falsos positivos del bajo).
+- Kick limpio: se conserva mas del click y de los agudos del golpe original.
+- Prueba en `tests/engine_test.cpp` (variables `REPEAT=6` para una cancion de 3 minutos, `MP3=1` para mp3 de 96 kbps).

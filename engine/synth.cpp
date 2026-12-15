@@ -116,9 +116,15 @@ bool resynthKick(const AudioBuf& in, AudioBuf& out) {
     }
     // click: parte aguda de los primeros 6 ms de la grabacion
     std::vector<float> hp = mono;
-    dsp::filterZeroPhase(hp, dsp::Biquad::design(dsp::Biquad::HighPass, sr, 900, 0, 0.707));
-    const long C = (long)(0.006 * sr);
-    for (long i = 0; i < C && i < L; ++i) syn[(size_t)i] += hp[(size_t)i] * (float)(0.5 + 0.5 * std::cos(dsp::kPi * (double)i / C));
+    dsp::filterZeroPhase(hp, dsp::Biquad::design(dsp::Biquad::HighPass, sr, 400, 0, 0.707));
+    {   // golpe + parte media/aguda del original (el apilado ya quita el ruido de fondo): 6 ms plenos y cola de ~35 ms
+        const long C = (long)(0.006 * sr), C2 = (long)(0.040 * sr);
+        for (long i = 0; i < C2 && i < L; ++i) {
+            const double w = i < C ? 0.5 + 0.5 * std::cos(dsp::kPi * (double)i / C)
+                                   : std::exp(-(double)(i - C) / (0.012 * sr));
+            syn[(size_t)i] += hp[(size_t)i] * (float)(i < C ? w : 0.9 * w);
+        }
+    }
     // longitud: hasta que la envolvente cae 55 dB
     long end = L;
     {
@@ -127,7 +133,7 @@ bool resynthKick(const AudioBuf& in, AudioBuf& out) {
             const double t = (double)i / sr;
             if (kickAmp(best, t) > thr) { end = i; break; }
         }
-        end = std::max<long>((long)(0.12 * sr), std::min(end + (long)(0.01 * sr), L));
+        end = std::min(L, std::max<long>((long)(0.12 * sr), std::min(end + (long)(0.01 * sr), L)));
     }
     const long fo = std::min(end / 3, (long)(0.02 * sr));
     for (long i = 0; i < fo; ++i) syn[(size_t)(end - fo + i)] *= (float)(0.5 + 0.5 * std::cos(dsp::kPi * (double)i / fo));

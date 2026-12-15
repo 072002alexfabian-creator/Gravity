@@ -246,7 +246,7 @@ void GravityProcessor::doLoad(const juce::File& f) {
 void GravityProcessor::doClone() {
     if (!song) { setStatus(Status::Error, "Primero suelta una cancion sobre la onda."); return; }
     setStatus(Status::Cloning);
-    auto res = cloneCandidates(*song, (SoundType)soundType.load(), qualityMax ? Quality::Max : Quality::Fast, 20,
+    auto res = cloneCandidates(*song, (SoundType)soundType.load(), qualityMax ? Quality::Max : Quality::Fast, 50,
                                [this](float v) { return progressCb(Status::Cloning, v); });
     if (res.empty() || !res[0].ok) {
         setStatus(Status::Ready, res.empty() ? juce::String("No se pudo clonar.") : juce::String::fromUTF8(res[0].message.c_str()));
@@ -258,6 +258,7 @@ void GravityProcessor::doClone() {
         cands = std::move(res);
         view.candIdx = 0;
         synthCache.clear();
+        midiCache.clear();
     }
     doRender();
 }
@@ -276,7 +277,7 @@ void GravityProcessor::writeReport(const std::vector<gravity::CloneResult>& res)
     r << "cancion: " << name << " | bpm " << juce::String(bpm, 2) << " | escala " << key << "\n";
     r << "tipo: " << names[soundType.load()] << " | candidatos: " << (int)res.size() << "\n";
     r << "bandas dB: 30-60,60-120,120-250,250-500,500-1k,1k-2k,2k-4k,4k-12k | env dB cada 10 ms\n";
-    for (size_t k = 0; k < res.size() && k < 20; ++k) {
+    for (size_t k = 0; k < res.size() && k < 12; ++k) {
         const auto& c = res[k];
         std::vector<float> b, e;
         gravity::shotProfile(c.shot, b, e);
@@ -340,6 +341,22 @@ void GravityProcessor::doRender() {
         }
         if (!it->second.empty()) { base = it->second; synthOk = true; }
     }
+    // MIDI de toda la cancion para el candidato elegido (se guarda: no se repite al mover perillas)
+    gravity::SongMidi sm;
+    bool haveMidi = false;
+    {
+        int idx;
+        { const juce::ScopedLock sl(lock); idx = view.candIdx; }
+        const auto stt = (gravity::SoundType)soundType.load();
+        auto mit = midiCache.find(idx);
+        if (mit == midiCache.end()) {
+            gravity::SongMidi tmp;
+            const bool ok = song && stt != gravity::SoundType::Bass && gravity::songMidi(*song, c, stt, tmp);
+            mit = midiCache.emplace(idx, std::make_pair(ok, std::move(tmp))).first;
+        }
+        haveMidi = mit->second.first;
+        if (haveMidi) sm = mit->second.second;
+    }
     ShotParams sp;
     sp.clean = p.clean; sp.pan = p.pan; sp.attack = p.attack; sp.fadeIn = p.fadeIn; sp.fadeOut = p.fadeOut;
     sp.eq = e;
@@ -350,8 +367,10 @@ void GravityProcessor::doRender() {
         const juce::ScopedLock sl(lock);
         playBuf = pb;
         renderedShot = out;
-        view.pattern = c.pattern;
-        view.bars = c.bars;
+        view.pattern = (haveMidi && !sm.loop.empty()) ? sm.loop : c.pattern;
+        view.bars = (haveMidi && !sm.loop.empty()) ? sm.loopBars : c.bars;
+        view.fullNotes = haveMidi ? sm.notes : std::vector<gravity::Note>();
+        view.fullBars = haveMidi ? sm.bars : 0;
         view.rootMidi = c.rootMidi;
         view.candCount = (int)cands.size();
         view.confidence = c.confidence;
@@ -361,6 +380,7 @@ void GravityProcessor::doRender() {
         view.synthApplied = synthOk;
         view.shotMs = 1000.0 * (double)out.size() / out.sr;
         view.message = juce::String::fromUTF8(c.message.c_str());
+        if (haveMidi) view.message = juce::String::fromUTF8("MIDI de la canción completa: ") + juce::String(sm.hits) + juce::String::fromUTF8(" golpes en ") + juce::String(sm.bars) + " compases";
         view.status = Status::Done;
         view.progress = 0.f;
         fillShotPeaks(out);
@@ -378,8 +398,8 @@ static juce::String safeName(const juce::String& s) {
 void GravityProcessor::writeExports() {
     static const char* names[] = {"KICK", "SNARE", "CLAP", "HIHAT", "BAJO"};
     AudioBuf out;
-    std::vector<Note> pat;
-    int bars;
+    std::vector<Note> pat, fullPat;
+    int bars, fullBars;
     double bpm;
     juce::String key, base;
     int root;
@@ -388,6 +408,8 @@ void GravityProcessor::writeExports() {
         out = renderedShot;
         pat = view.pattern;
         bars = view.bars;
+        fullPat = view.fullNotes;
+        fullBars = view.fullBars;
         bpm = view.bpm;
         key = view.keyText;
         root = view.rootMidi;
@@ -397,9 +419,10 @@ void GravityProcessor::writeExports() {
     if (t == (int)SoundType::Bass && root >= 0) base += "_" + juce::String(noteName(root).c_str());
     base = safeName(base);
     const auto wav = exportDir.getChildFile(base + ".wav");
-    const auto mid = exportDir.getChildFile(base + ".mid");
+    const auto mid = exportDir.getChildFile(base + (fullPat.empty() ? "" : "_cancion") + ".mid");
     writeWav24(wav.getFullPathName().toStdString(), out);
-    writeMidi(mid.getFullPathName().toStdString(), pat, bars, bpm, base.toStdString());
+    if (!fullPat.empty()) writeMidi(mid.getFullPathName().toStdString(), fullPat, fullBars, bpm, base.toStdString());
+    else writeMidi(mid.getFullPathName().toStdString(), pat, bars, bpm, base.toStdString());
     {
         const juce::ScopedLock sl(lock);
         wavFile = wav;

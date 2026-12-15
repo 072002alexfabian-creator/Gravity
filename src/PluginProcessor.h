@@ -22,6 +22,8 @@ public:
         int barPhase = 0;
         std::vector<float> shotPeaks;             // 180 columnas con signo (-1..1), una linea tipo dibujo
         std::vector<gravity::Note> pattern;
+        std::vector<gravity::Note> fullNotes;      // MIDI de toda la cancion (vacio si no hay)
+        int fullBars = 0;
         int bars = 1, rootMidi = -1;
         int candCount = 0, candIdx = 0;
         float confidence = 0.f;
@@ -113,6 +115,7 @@ private:
     std::atomic<int> soundType{4};
     std::atomic<bool> qualityMax{true}, dark{false}, cancelFlag{false}, useOriginal{false};
     std::map<int, gravity::AudioBuf> synthCache;      // solo el hilo de trabajo
+    std::map<int, std::pair<bool, gravity::SongMidi>> midiCache;   // MIDI de toda la cancion por candidato (hilo de trabajo)
     std::atomic<bool> jobLoad{false}, jobClone{false}, jobRender{false};
     juce::File pendingFile;
     juce::File exportDir, wavFile, midiFile;

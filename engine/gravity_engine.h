@@ -60,6 +60,7 @@ struct Song {
     double regionStart = 0;  // segundos de la cancion original donde empieza mix
     SongInfo info;
     SeparatedSong sep;
+    std::vector<float> fullMono;   // la cancion completa (mono, mismo sr) para ubicar golpes en todo el tema
     bool ready = false;
 };
 
@@ -86,11 +87,22 @@ struct CloneResult {
     int hitsFound = 0, hitsUsed = 0;
     bool single = false;        // true: golpe real suelto de la cancion; false: apilado de varios
     double timeSec = -1;        // segundo de la cancion donde esta el golpe (solo si single)
+    std::vector<double> seedStart;  // segundos (en la cancion) donde empiezan los golpes del mismo grupo; sirven de semilla para el MIDI completo
 };
 
 // Devuelve hasta maxCand candidatos ordenados por probabilidad (el primero es el mas probable).
 // Cuando la mezcla es densa el tipo puede confundirse: la interfaz deja elegir entre candidatos.
 std::vector<CloneResult> cloneCandidates(const Song& song, SoundType type, Quality q, int maxCand = 20, Progress cb = nullptr);
+// MIDI de TODA la cancion: ubica en la cancion completa cada golpe que se parece al one-shot elegido.
+// Los pasos son semicorcheas desde el inicio del compas que contiene el segundo 0; todos los tipos comparten ese origen.
+struct SongMidi {
+    std::vector<Note> notes;
+    int bars = 0;
+    int hits = 0;
+    std::vector<Note> loop;   // patron que se repite (1, 2 o 4 compases) sacado de esos mismos golpes
+    int loopBars = 1;
+};
+bool songMidi(const Song& song, const CloneResult& cand, SoundType type, SongMidi& out);
 CloneResult cloneOneShot(const Song& song, SoundType type, Quality q, Progress cb = nullptr);  // = el primer candidato
 
 // Reconstruye un bombo limpio (barrido de tono + caida + click) a partir del golpe extraido.

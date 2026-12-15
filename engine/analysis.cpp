@@ -229,6 +229,7 @@ bool analyzeSong(const AudioBuf& input, Quality q, Song& out, Progress cb, std::
         startSample = (size_t)bi * hop;
         lenSamples = std::min(input.size() - startSample, (size_t)(maxSec * input.sr));
     }
+    out.fullMono = mono;
     out.regionStart = (double)startSample / input.sr;
     out.mix.sr = input.sr;
     out.mix.l.assign(input.l.begin() + startSample, input.l.begin() + startSample + lenSamples);
