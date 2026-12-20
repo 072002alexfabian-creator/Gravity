@@ -22,7 +22,11 @@ public:
     static bool decode (const juce::File&, gravity::AudioBuf& out, const Cancel&, const Progress&, juce::String& err);
 
     // Via rapida: un tramo inicial (20 s por defecto) con la separacion percusiva clasica.
-    static std::array<gravity::Slot, 3> fastPass (const gravity::AudioBuf& song, double seconds = 20.0);
+    // startSec < 0: el mejor tramo; startSec >= 0: ese rango (ventana inicial o seleccion).
+    static std::array<gravity::Slot, 3> fastPass (const gravity::AudioBuf& song, double seconds = 20.0, double startSec = -1.0);
+
+    // Instala juce::dsp::FFT como unica FFT de la deteccion y la clasificacion del motor.
+    static void installFft();
 
     // Aislamiento con IA (HT-Demucs) de 3 tramos, en bloques; devuelve false si se cancela o no hay IA.
     static bool refine (const gravity::AudioBuf& song, std::array<gravity::Slot, 3>& out, const Cancel&, const Progress&, juce::String& note);

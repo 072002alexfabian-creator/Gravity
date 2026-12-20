@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <memory>
 
 #include "AiDrums.h"
 #include "../engine/internal.h"
@@ -154,9 +156,26 @@ static AudioBuf slice (const AudioBuf& song, double t0, double dur)
     return seg;
 }
 
-std::array<Slot, 3> AudioAnalyzer::fastPass (const AudioBuf& song, double seconds)
+static void juceFftMag (const float* in, int n, float* mag)
 {
-    const auto wins = chooseWindows (song, 1, seconds);
+    // un objeto FFT por tamano y por hilo (juce::dsp::FFT no es reentrante)
+    thread_local std::map<int, std::unique_ptr<juce::dsp::FFT>> cache;
+    thread_local std::vector<float> tmp;
+    auto& f = cache[n];
+    if (f == nullptr) f = std::make_unique<juce::dsp::FFT> (juce::findHighestSetBit (n));
+    tmp.assign ((size_t) (2 * n), 0.0f);
+    std::copy (in, in + n, tmp.begin());
+    f->performFrequencyOnlyForwardTransform (tmp.data());
+    std::copy (tmp.begin(), tmp.begin() + n / 2 + 1, mag);
+}
+
+void AudioAnalyzer::installFft() { setFftBackend (&juceFftMag); }
+
+std::array<Slot, 3> AudioAnalyzer::fastPass (const AudioBuf& song, double seconds, double startSec)
+{
+    std::vector<std::pair<double, double>> wins;
+    if (startSec >= 0.0) wins.push_back ({ std::min (startSec, std::max (0.0, song.seconds() - 1.0)), seconds });
+    else wins = chooseWindows (song, 1, seconds);
     std::vector<DrumHit> all;
     for (const auto& w : wins)
     {
@@ -177,6 +196,7 @@ bool AudioAnalyzer::refine (const AudioBuf& song, std::array<Slot, 3>& out, cons
     }
     const auto wins = chooseWindows (song, 3, 8.0);
     std::vector<DrumHit> all;
+    const bool needsDownload = AiDrums::status() == AiDrums::Status::NoModel;   // la primera separacion baja el modelo (30 % de la barra)
     for (size_t w = 0; w < wins.size(); ++w)
     {
         if (cancel()) return false;
@@ -187,7 +207,8 @@ bool AudioAnalyzer::refine (const AudioBuf& song, std::array<Slot, 3>& out, cons
         progress (base, juce::String::fromUTF8 ("AISLANDO BATERÍA"));
         const bool ok = AiDrums::separate (seg, stem, [&] (float v)
         {
-            progress (base + span * v, juce::String::fromUTF8 ("AISLANDO BATERÍA"));
+            const bool dl = needsDownload && w == 0 && v < 0.30f;
+            progress (base + span * v, juce::String::fromUTF8 (dl ? "DESCARGANDO MODELO" : "AISLANDO BATERÍA"));
             return ! cancel();
         }, err);
         if (cancel()) return false;

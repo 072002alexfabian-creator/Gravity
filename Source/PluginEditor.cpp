@@ -451,8 +451,9 @@ void GravityEditor::paintFooter (juce::Graphics& g, const Skin& s, const Gravity
     if (empty)   // antes de cargar nada: el estado real del motor neuronal, sin disfrazarlo
     {
         if (! v.aiWanted) { t = U8 ("IA: APAGADA · CLÁSICO"); fill = kSlate; tc = kPaper; }
-        else if (! v.aiRuntime) { t = U8 ("IA: SIN RUNTIME · CLÁSICO"); fill = kPaper; tc = kInk; }
-        else { t = U8 ("IA: LISTA (DEMUCS)"); fill = kLime; tc = kInk; }
+        else if (v.aiStatus == AiDrums::Status::NotCompiled || v.aiStatus == AiDrums::Status::NoRuntime) { t = U8 ("IA: SIN RUNTIME · CLÁSICO"); fill = kPaper; tc = kInk; }
+        else if (v.aiStatus == AiDrums::Status::Ready) { t = U8 ("IA: LISTA (DEMUCS)"); fill = kLime; tc = kInk; }
+        else { t = U8 ("IA: FALTA EL MODELO · SE DESCARGA AL USAR"); fill = kPaper; tc = kInk; }
     }
     if (empty)
     {
