@@ -1,14 +1,15 @@
 cmake_minimum_required(VERSION 3.22)
-project(Gravity VERSION 0.1.0 LANGUAGES C CXX)
+project(Gravity VERSION 0.2.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(GRAVITY_BUILD_PLUGIN "Compilar el plugin VST3 (necesita JUCE)" ON)
-option(GRAVITY_BUILD_TESTS  "Compilar el test del motor" ON)
+option(GRAVITY_BUILD_TESTS  "Compilar la prueba del motor" ON)
 
 # ---- motor (C++ puro, sin JUCE) ----------------------------------------
 add_library(gravity_engine STATIC
-    engine/analysis.cpp engine/separate.cpp engine/extract.cpp engine/render.cpp engine/synth.cpp engine/lowend.cpp)
+    engine/analysis.cpp engine/separate.cpp engine/extract.cpp engine/render.cpp
+    engine/synth.cpp engine/lowend.cpp engine/oneshot.cpp)
 target_include_directories(gravity_engine PUBLIC engine)
 if(MSVC)
     target_compile_options(gravity_engine PRIVATE /O2 /fp:precise /W3 /utf-8)
@@ -17,10 +18,8 @@ else()
 endif()
 
 if(GRAVITY_BUILD_TESTS)
-    add_executable(gravity_engine_test tests/engine_test.cpp)
-    target_link_libraries(gravity_engine_test PRIVATE gravity_engine)
-    add_executable(gravity_lowend_test tests/lowend_test.cpp)
-    target_link_libraries(gravity_lowend_test PRIVATE gravity_engine)
+    add_executable(gravity_oneshot_test tests/oneshot_test.cpp)
+    target_link_libraries(gravity_oneshot_test PRIVATE gravity_engine)
 endif()
 
 # ---- plugin -------------------------------------------------------------
@@ -36,7 +35,7 @@ if(GRAVITY_BUILD_PLUGIN)
     juce_add_plugin(Gravity
         COMPANY_NAME "Gravity"
         PLUGIN_MANUFACTURER_CODE Grvt
-        PLUGIN_CODE Grv1
+        PLUGIN_CODE Grv2
         FORMATS VST3 Standalone
         PRODUCT_NAME "Gravity"
         IS_SYNTH TRUE
@@ -45,9 +44,10 @@ if(GRAVITY_BUILD_PLUGIN)
         VST3_CATEGORIES Instrument Synth
         COPY_PLUGIN_AFTER_BUILD FALSE)
 
-    target_sources(Gravity PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/AiDrums.cpp)
+    target_sources(Gravity PRIVATE
+        Source/Common.cpp Source/AudioAnalyzer.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/AiDrums.cpp)
 
-    # Fuentes graffiti opcionales: assets/fonts/TitanOne.ttf y LilitaOne.ttf
+    # Fuentes graffiti: assets/fonts/TitanOne.ttf y LilitaOne.ttf (el CI las descarga)
     set(_fonts ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/TitanOne.ttf ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/LilitaOne.ttf)
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/TitanOne.ttf AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/LilitaOne.ttf)
         juce_add_binary_data(GravityFonts SOURCES ${_fonts})
@@ -58,7 +58,7 @@ if(GRAVITY_BUILD_PLUGIN)
         target_compile_definitions(Gravity PRIVATE GRAVITY_HAS_FONTS=0)
     endif()
 
-    # ---- IA opcional: ONNX Runtime (se descarga al configurar; si falla, se compila sin IA) ----
+    # ---- IA: ONNX Runtime (se descarga al configurar; si falla, se compila sin IA y la interfaz lo dice) ----
     set(GRAVITY_ORT_VER "1.20.1" CACHE STRING "Version de ONNX Runtime")
     set(_ort_root ${CMAKE_BINARY_DIR}/ort/onnxruntime-win-x64-${GRAVITY_ORT_VER})
     if(WIN32 AND NOT EXISTS ${_ort_root}/include/onnxruntime_c_api.h)
