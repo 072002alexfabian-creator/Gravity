@@ -82,7 +82,7 @@ public:
     juce::File getMidiFile() const;
 
     // parametros del one-shot (0..1 salvo EQ). Cada cambio re-renderiza en el hilo de trabajo.
-    struct Params { float clean = 0.f, pan = 0.5f, attack = 0.f, fadeIn = 0.f, fadeOut = 0.12f, tune = 0.f, synth = 0.f; };   // tune en semitonos (-12..12)
+    struct Params { float clean = 0.f, pan = 0.5f, attack = 0.f, fadeIn = 0.f, fadeOut = 0.12f, tune = 0.f, synth = 0.f, cents = 0.f; gravity::LowEndParams low; };   // tune en semitonos (-12..12)
     Params getParams() const;
     void setParams(const Params& p);
     std::vector<gravity::EqBand> getEq() const;

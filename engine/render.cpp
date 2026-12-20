@@ -215,6 +215,8 @@ AudioBuf renderShot(const AudioBuf& base, const ShotParams& p) {
         dsp::filterForward(o.l, bq);
         dsp::filterForward(o.r, bq);
     }
+    applyLowEnd(o, p.low);   // Sub Layer, 40 Hz y clipper (despues del EQ; puede alargar el buffer)
+    n = o.size();
     // PAN (potencia constante, centro = ganancia 1)
     {
         const double th = std::min(1.0, std::max(0.0, (double)p.pan)) * dsp::kPi / 2.0;

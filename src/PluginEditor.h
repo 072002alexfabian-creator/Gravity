@@ -1,5 +1,5 @@
-// Gravity - interfaz (JUCE 8). Un solo componente dibujado a mano en coordenadas de diseno 720 x 578
-// y escalado al tamano de la ventana (redimensionable con proporcion fija).
+// Gravity - interfaz (JUCE 8). Un solo componente dibujado a mano en coordenadas de diseno 720 x 690
+// y escalado al tamano de la ventana (redimensionable con proporcion fija). Tamano de diseno: 720 x 690.
 #pragma once
 #include "PluginProcessor.h"
 
@@ -42,6 +42,7 @@ private:
     void paintSong(juce::Graphics&, const Skin&, const GravityProcessor::View&);
     void paintTypes(juce::Graphics&, const Skin&, const GravityProcessor::View&);
     void paintAdjust(juce::Graphics&, const Skin&);
+    void paintLowEnd(juce::Graphics&, const Skin&);
     void paintShot(juce::Graphics&, const Skin&, const GravityProcessor::View&);
     void paintEq(juce::Graphics&, const Skin&);
     void paintPattern(juce::Graphics&, const Skin&, const GravityProcessor::View&);
@@ -63,7 +64,11 @@ private:
     static Rc rClean() { return {41, 416, 44, 15}; }
     static Rc rEqPill();
     static Rc rAi() { return {448, 479, 110, 22}; }
-    static Rc rKnob(int i);          // franja AJUSTES (coordenadas absolutas)
+    static Rc rKnob(int i);          // franja AJUSTES (i 0..3) y fila LOW-END (i 4..12), coordenadas absolutas
+    static Rc rLowRow() { return {18, 352, 684, 96}; }
+    static Rc rLowCard(int c);       // 0 SUB LAYER, 1 40 HZ, 2 CLIPPER
+    static Rc rLowPill(int t);       // 0 SENO (solo muestra), 1 FASE AUTO, 2 BOOST, 3 DRUMS
+    void resetKnob(int i);
     Rc rKnobValue(int i) const;
     static Rc rPatCard() { return {250, 284, 316, 170}; }
     static Rc rRoll() { return {270, 328, 275, 66}; }

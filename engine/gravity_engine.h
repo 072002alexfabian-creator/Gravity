@@ -132,7 +132,26 @@ struct EqBand {
     float freq = 1000.f, gainDb = 0.f, q = 1.f;
 };
 
+// Modulos de graves (Sub Layer, refuerzo de 40 Hz, clipper). Con los valores por defecto no hacen nada.
+struct LowEndParams {
+    float subFreq = 48.f;       // Hz, 30..120
+    float subDecayMs = 320.f;   // ms hasta -60 dB, 60..1500
+    float subMix = 0.f;         // 0 = apagado .. 1 (el pico del sub llega al pico del golpe)
+    float wtPos = 0.f;          // 0 = seno puro .. 1 = armonicos impares (morfing)
+    bool phaseAuto = true;      // pasa-altos del original + fase del sub alineada a la polaridad del golpe
+    bool boostOn = false;       // campana a 40 Hz
+    float boostGainDb = 3.5f;   // 0..12
+    float boostQ = 1.2f;        // 0.3..4
+    float boostFreq = 40.f;
+    float clip = 0.f;           // 0 = apagado .. 1
+    float ceilingDb = -0.3f;    // -12..0 (nivel de pico final)
+    bool drumMode = true;       // el ataque (primeros 3 ms) se recorta menos
+    bool any() const { return subMix > 0.001f || boostOn || clip > 0.001f; }
+};
+void applyLowEnd(AudioBuf& a, const LowEndParams& p);
+
 struct ShotParams {
+    LowEndParams low;
     float clean = 0.f;     // 0..1
     float pan = 0.5f;      // 0 = izquierda, 0.5 = centro, 1 = derecha
     float attack = 0.f;    // 0..1

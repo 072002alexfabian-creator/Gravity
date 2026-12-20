@@ -12,7 +12,8 @@ static const char* kKnobNames[4] = {"CLEAN", "ATTACK", "PAN", "TUNE"};
 
 // orden visual de las perillas (franja AJUSTES): 0 CLEAN, 1 PAN, 2 ATTACK, 3 TUNE
 static const char* kKnobLabel[4] = {"CLEAN", "PAN", "ATTACK", "TUNE"};
-static constexpr float kRowDy = 68.f;   // la segunda fila baja para dejar sitio a la franja AJUSTES
+static constexpr float kRowDy = 180.f;  // la segunda fila baja para dejar sitio a la franja AJUSTES (68) y a la fila LOW-END (112)
+static constexpr float kDesignH = 690.f;
 
 GravityEditor::GravityEditor(GravityProcessor& p) : AudioProcessorEditor(&p), proc(p) {
     (void)kKnobNames;
@@ -30,9 +31,9 @@ GravityEditor::GravityEditor(GravityProcessor& p) : AudioProcessorEditor(&p), pr
     editor.onEscapeKey = [this] { finishEdit(false); };
     editor.onFocusLost = [this] { finishEdit(true); };
     setResizable(true, true);
-    setResizeLimits(480, 385, 1440, 1156);
-    getConstrainer()->setFixedAspectRatio(720.0 / 578.0);
-    setSize(720, 578);
+    setResizeLimits(480, 460, 1440, 1380);
+    getConstrainer()->setFixedAspectRatio(720.0 / 690.0);
+    setSize(720, 690);
     proc.onViewChanged = [this] { repaint(); };
     startTimerHz(30);
 }
@@ -123,23 +124,96 @@ GravityEditor::Rc GravityEditor::rChip(int i) {
     const float cw = 152.f, rh = 61.f, gap = 8.f;
     return {375.f + (float)(i % 2) * (cw + gap), 123.f + (float)(i / 2) * (rh + gap), cw, rh};
 }
+// ---- fila LOW-END: 9 mandos (indices 4..12) y 4 etiquetas/interruptores
+struct LowDef { const char* label; float lo, hi; bool lg; float def; const char* unit; int dec; bool pct; bool sign; };
+static const LowDef kLow[9] = {
+    {"FREQ", 30.f, 120.f, false, 48.f, "Hz", 0, false, false},   {"DECAY", 60.f, 1500.f, true, 320.f, "ms", 0, false, false},
+    {"MIX", 0.f, 1.f, false, 0.f, "%", 0, true, false},          {"WT POS", 0.f, 1.f, false, 0.f, "%", 0, true, false},
+    {"GAIN", 0.f, 12.f, false, 3.5f, "dB", 1, false, true},      {"Q", 0.3f, 4.f, true, 1.2f, "", 1, false, false},
+    {"CEIL", -12.f, 0.f, false, -0.3f, "dB", 1, false, true},    {"CLIP", 0.f, 1.f, false, 0.f, "%", 0, true, false},
+    {"PITCH", -100.f, 100.f, false, 0.f, "ct", 0, false, true}};
+static float lowGet(const GravityProcessor::Params& p, int j) {
+    switch (j) {
+        case 0: return p.low.subFreq; case 1: return p.low.subDecayMs; case 2: return p.low.subMix; case 3: return p.low.wtPos;
+        case 4: return p.low.boostGainDb; case 5: return p.low.boostQ; case 6: return p.low.ceilingDb; case 7: return p.low.clip;
+        default: return p.cents;
+    }
+}
+static void lowSet(GravityProcessor::Params& p, int j, float v) {
+    const auto& d = kLow[j];
+    v = juce::jlimit(d.lo, d.hi, v);
+    switch (j) {
+        case 0: p.low.subFreq = v; break; case 1: p.low.subDecayMs = v; break; case 2: p.low.subMix = v; break; case 3: p.low.wtPos = v; break;
+        case 4: p.low.boostGainDb = v; break; case 5: p.low.boostQ = v; break; case 6: p.low.ceilingDb = v; break; case 7: p.low.clip = v; break;
+        default: p.cents = v; break;
+    }
+}
+static float lowNorm(int j, float v) {
+    const auto& d = kLow[j];
+    v = juce::jlimit(d.lo, d.hi, v);
+    return d.lg ? std::log(v / d.lo) / std::log(d.hi / d.lo) : (v - d.lo) / (d.hi - d.lo);
+}
+static float lowDenorm(int j, float n) {
+    const auto& d = kLow[j];
+    n = juce::jlimit(0.f, 1.f, n);
+    float v = d.lg ? d.lo * std::pow(d.hi / d.lo, n) : d.lo + n * (d.hi - d.lo);
+    if (d.pct) v = std::round(v * 100.f) / 100.f;                    // pasos de 1 %
+    else if (j == 1) v = std::round(v / 10.f) * 10.f;                 // DECAY de 10 en 10 ms
+    else if (d.dec == 0) v = std::round(v);
+    else v = std::round(v * 10.f) / 10.f;
+    return juce::jlimit(d.lo, d.hi, v);
+}
+static juce::String lowText(int j, float v) {
+    const auto& d = kLow[j];
+    if (d.pct) return juce::String((int)std::lround(v * 100.f)) + " %";
+    juce::String t = d.dec == 0 ? juce::String((int)std::lround(v)) : juce::String(v, d.dec);
+    if (d.sign && v > 0.f) t = "+" + t;
+    if (d.sign && v == 0.f && j == 8) t = "+0";
+    return d.unit[0] ? t + " " + d.unit : t;
+}
+static float lowColX(int j) {   // centro de la columna del mando j (0..8)
+    if (j < 4) return 18.f + 12.f + 34.f + 68.f * (float)j;
+    if (j < 6) return 326.f + 12.f + 31.f + 62.f * (float)(j - 4);
+    return 486.f + 12.f + 32.f + 64.f * (float)(j - 6);
+}
+GravityEditor::Rc GravityEditor::rLowCard(int c) {
+    static const float x[3] = {18.f, 326.f, 486.f}, w[3] = {296.f, 148.f, 216.f};
+    return {x[c], 352.f, w[c], 96.f};
+}
+GravityEditor::Rc GravityEditor::rLowPill(int t) {
+    switch (t) {
+        case 0: return {180.f, 360.f, 44.f, 16.f};   // SENO / MORPH (informativo)
+        case 1: return {230.f, 360.f, 72.f, 16.f};   // FASE AUTO
+        case 2: return {406.f, 360.f, 56.f, 16.f};   // BOOST
+        default: return {636.f, 360.f, 54.f, 16.f};  // DRUMS
+    }
+}
+
 // franja AJUSTES (coordenadas absolutas): cuatro perillas CLEAN, PAN, ATTACK, TUNE
 static float groupX(int i) { return 124.f + 141.f * (float)i; }
-GravityEditor::Rc GravityEditor::rKnob(int i) { return {groupX(i) + 49.f, 298.f, 24.f, 24.f}; }
-GravityEditor::Rc GravityEditor::rKnobValue(int i) const { return {groupX(i) + 80.f, 301.5f, 50.f, 17.f}; }
+GravityEditor::Rc GravityEditor::rKnob(int i) {
+    if (i >= 4) return {lowColX(i - 4) - 12.f, 396.f, 24.f, 24.f};
+    return {groupX(i) + 49.f, 298.f, 24.f, 24.f};
+}
+GravityEditor::Rc GravityEditor::rKnobValue(int i) const {
+    if (i >= 4) return {lowColX(i - 4) - 30.f, 424.f, 60.f, 16.f};
+    return {groupX(i) + 80.f, 301.5f, 50.f, 17.f};
+}
 GravityEditor::Rc GravityEditor::rEqPill() { return {177.f, 297.f, 48.f, 18.f}; }
 float GravityEditor::eqX(float f) const { return 52.5f * (std::log10(std::max(20.f, f)) - 1.295f); }
 float GravityEditor::eqF(float x) const { return std::pow(10.f, 1.295f + x / 52.5f); }
 
-float GravityEditor::knobValue(int i) const { return i == 0 ? prm.clean : (i == 1 ? prm.pan : (i == 2 ? prm.attack : (prm.tune + 12.f) / 24.f)); }
+float GravityEditor::knobValue(int i) const { if (i >= 4) return lowNorm(i - 4, lowGet(prm, i - 4)); return i == 0 ? prm.clean : (i == 1 ? prm.pan : (i == 2 ? prm.attack : (prm.tune + 12.f) / 24.f)); }
 void GravityEditor::setKnob(int i, float v) {
     v = juce::jlimit(0.f, 1.f, v);
+    if (i >= 4) { lowSet(prm, i - 4, lowDenorm(i - 4, v)); return; }
     if (i == 0) prm.clean = v;
     else if (i == 1) prm.pan = v;
     else if (i == 2) prm.attack = v;
     else prm.tune = (float)std::lround(v * 24.f - 12.f);   // al arrastrar salta de semitono en semitono
 }
 juce::String GravityEditor::knobText(int i) const {
+    if (i >= 4) return lowText(i - 4, lowGet(prm, i - 4));
     if (i == 1) {
         const int v = (int)std::lround((prm.pan - 0.5f) * 200.f);
         if (v == 0) return {};
@@ -153,6 +227,11 @@ juce::String GravityEditor::knobText(int i) const {
     }
     return juce::String((int)std::lround(knobValue(i) * 100.f)) + "%";
 }
+void GravityEditor::resetKnob(int i) {
+    if (i >= 4) lowSet(prm, i - 4, kLow[i - 4].def);
+    else setKnob(i, (i == 1 || i == 3) ? 0.5f : 0.f);
+    commitParams();
+}
 void GravityEditor::commitParams() { proc.setParams(prm); repaint(); }
 void GravityEditor::commitEq() { proc.setEq(eq); repaint(); }
 
@@ -163,7 +242,7 @@ void GravityEditor::paint(juce::Graphics& g) {
     const Skin s = makeSkin();
     const auto v = proc.getView();
     juce::Path frame;
-    frame.addRoundedRectangle(0.f, 0.f, 720.f, 578.f, 20.f);
+    frame.addRoundedRectangle(0.f, 0.f, 720.f, kDesignH, 20.f);
     g.setColour(s.bg);
     g.fillAll();
     g.saveState();
@@ -173,6 +252,7 @@ void GravityEditor::paint(juce::Graphics& g) {
     paintSong(g, s, v);
     paintTypes(g, s, v);
     paintAdjust(g, s);
+    paintLowEnd(g, s);
     g.saveState();
     g.addTransform(juce::AffineTransform::translation(0.f, kRowDy));   // segunda fila y pie, mas abajo
     paintShot(g, s, v);
@@ -182,7 +262,7 @@ void GravityEditor::paint(juce::Graphics& g) {
     g.restoreState();   // traslacion
     g.restoreState();   // recorte redondeado
     g.setColour(s.ink);
-    g.drawRoundedRectangle(2.f, 2.f, 716.f, 574.f, 18.f, 4.f);
+    g.drawRoundedRectangle(2.f, 2.f, 716.f, kDesignH - 4.f, 18.f, 4.f);
 }
 
 void GravityEditor::paintHeader(juce::Graphics& g, const Skin& s) {
@@ -332,6 +412,49 @@ void GravityEditor::paintAdjust(juce::Graphics& g, const Skin& s) {
             g.setFont(bodyFont(12.f));
             g.drawText(txt, rKnobValue(i), juce::Justification::centredLeft, false);
         }
+    }
+}
+
+// Fila LOW-END: SUB LAYER, 40 HZ y CLIPPER (coordenadas absolutas, entre AJUSTES y la segunda fila)
+void GravityEditor::paintLowEnd(juce::Graphics& g, const Skin& s) {
+    static const char* titles[3] = {"SUB LAYER", "40 HZ", "CLIPPER"};
+    const juce::Colour lime(0xFFCCFF00), blk(0xFF0A0A0A);
+    for (int c = 0; c < 3; ++c) {
+        const auto r = rLowCard(c);
+        card(g, r, s);
+        g.setColour(s.text);
+        g.setFont(bodyFont(14.f));
+        g.drawText(titles[c], Rc(r.getX() + 12.f, 360.f, 100.f, 16.f), juce::Justification::centredLeft, false);
+    }
+    auto tog = [&](int t, const juce::String& txt, bool on) {
+        pill(g, rLowPill(t), on ? lime : juce::Colours::transparentBlack, s.ink, 2.f, txt, 11.f, on ? blk : s.text);
+    };
+    tog(0, prm.low.wtPos > 0.02f ? "MORPH" : "SENO", true);
+    tog(1, "FASE AUTO", prm.low.phaseAuto);
+    tog(2, "BOOST", prm.low.boostOn);
+    tog(3, "DRUMS", prm.low.drumMode);
+    for (int j = 0; j < 9; ++j) {
+        const float cx = lowColX(j);
+        g.setColour(s.text);
+        g.setFont(bodyFont(11.f));
+        g.drawText(kLow[j].label, Rc(cx - 34.f, 380.f, 68.f, 13.f), juce::Justification::centred, false);
+        const auto kr = rKnob(4 + j);
+        g.setColour(lime);
+        g.fillEllipse(kr);
+        g.setColour(s.ink);
+        g.drawEllipse(kr.reduced(1.5f), 3.f);
+        const float ang = juce::degreesToRadians(-135.f + 270.f * knobValue(4 + j));
+        g.setColour(blk);
+        g.drawLine(kr.getCentreX(), kr.getCentreY(), kr.getCentreX() + std::sin(ang) * 9.f, kr.getCentreY() - std::cos(ang) * 9.f, 2.6f);
+        if (editing == 4 + j) continue;
+        const auto txt = lowText(j, lowGet(prm, j));
+        g.setFont(bodyFont(11.f));
+        const float tw = textWidth(bodyFont(11.f), txt) + 10.f;
+        const Rc chip(cx - tw * 0.5f, 424.f, tw, 15.f);
+        g.setColour(lime);
+        g.fillRoundedRectangle(chip, 6.f);
+        g.setColour(blk);
+        g.drawText(txt, chip, juce::Justification::centred, false);
     }
 }
 
@@ -672,7 +795,7 @@ void GravityEditor::startEdit(int k) {
     editor.setColour(juce::TextEditor::outlineColourId, juce::Colour(0xFF0A0A0A));
     editor.setColour(juce::TextEditor::focusedOutlineColourId, juce::Colour(0xFFCCFF00));
     juce::String txt = knobText(k);
-    editor.setText(k == 1 ? txt : (k == 3 ? txt.removeCharacters(" st") : txt.removeCharacters("%")), false);
+    editor.setText(k >= 4 ? txt.removeCharacters(" %HzmsdBct+") : (k == 1 ? txt : (k == 3 ? txt.removeCharacters(" st") : txt.removeCharacters("%"))), false);
     editor.setVisible(true);
     editor.grabKeyboardFocus();
     editor.selectAll();
@@ -684,7 +807,13 @@ void GravityEditor::finishEdit(bool apply) {
     editing = -1;
     const auto txt = editor.getText().trim().toUpperCase();
     editor.setVisible(false);
-    if (apply && txt.isNotEmpty()) {
+    if (apply && txt.isNotEmpty() && k >= 4) {
+        const int j = k - 4;
+        float v = txt.removeCharacters("LR").getFloatValue();
+        if (kLow[j].pct) v /= 100.f;
+        lowSet(prm, j, v);
+        commitParams();
+    } else if (apply && txt.isNotEmpty()) {
         if (k == 1) {
             float n = txt.removeCharacters("LR").getFloatValue();
             if (txt.startsWithChar('L') || txt.startsWithChar('-')) n = -std::abs(n);
@@ -714,6 +843,17 @@ void GravityEditor::mouseDown(const juce::MouseEvent& e) {
     if (rStrip().contains(pa)) {
         for (int i = 0; i < 4; ++i) {
             if (!knobText(i).isEmpty() && rKnobValue(i).contains(pa)) { startEdit(i); return; }
+            if (rKnob(i).expanded(6.f).contains(pa)) { drag = Drag::Knob; dragIdx = i; dragY0 = (float)e.y; dragV0 = knobValue(i); return; }
+        }
+        return;
+    }
+    // fila LOW-END
+    if (rLowRow().contains(pa)) {
+        if (rLowPill(1).contains(pa)) { prm.low.phaseAuto = !prm.low.phaseAuto; commitParams(); return; }
+        if (rLowPill(2).contains(pa)) { prm.low.boostOn = !prm.low.boostOn; commitParams(); return; }
+        if (rLowPill(3).contains(pa)) { prm.low.drumMode = !prm.low.drumMode; commitParams(); return; }
+        for (int i = 4; i < 13; ++i) {
+            if (rKnobValue(i).contains(pa)) { startEdit(i); return; }
             if (rKnob(i).expanded(6.f).contains(pa)) { drag = Drag::Knob; dragIdx = i; dragY0 = (float)e.y; dragV0 = knobValue(i); return; }
         }
         return;
@@ -830,8 +970,8 @@ void GravityEditor::mouseDoubleClick(const juce::MouseEvent& e) {
     const P p(pa.x, pa.y - kRowDy);
     for (int i = 0; i < 4; ++i)
         if (rChip(i).contains(pa)) { proc.setType(i); proc.triggerPreview(true); return; }   // doble clic: selecciona y suena el one-shot
-    for (int i = 0; i < 4; ++i)
-        if (rKnob(i).expanded(6.f).contains(pa)) { setKnob(i, (i == 1 || i == 3) ? 0.5f : 0.f); commitParams(); return; }
+    for (int i = 0; i < 13; ++i)
+        if (rKnob(i).expanded(6.f).contains(pa)) { resetKnob(i); return; }
     if (eqOpen) return;
     const auto in = rShotInner();
     if (std::abs(p.x - (in.getX() + prm.fadeIn * 180.f)) < 12.f && std::abs(p.y - in.getY()) < 14.f) { prm.fadeIn = 0.f; commitParams(); }

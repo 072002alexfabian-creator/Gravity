@@ -497,8 +497,8 @@ void GravityProcessor::doRender() {
         }
     }
     // afinacion (TUNE): +-12 semitonos, subir el tono acorta el golpe
-    if (std::fabs(p.tune) > 0.001f) {
-        const double r = std::pow(2.0, (double)p.tune / 12.0);
+    if (std::fabs(p.tune) > 0.001f || std::fabs(p.cents) > 0.001f) {
+        const double r = std::pow(2.0, ((double)p.tune + (double)p.cents / 100.0) / 12.0);
         base.l = dsp::resample(base.l, base.sr * r, (double)base.sr);
         base.r = dsp::resample(base.r, base.sr * r, (double)base.sr);
     }
@@ -510,6 +510,8 @@ void GravityProcessor::doRender() {
     sp.clean = p.clean; sp.pan = p.pan; sp.attack = p.attack; sp.fadeIn = p.fadeIn; sp.fadeOut = p.fadeOut;
     sp.eq = e;
     sp.soundType = type;
+    sp.low = p.low;
+    if (p.low.clip > 0.001f) sp.normDb = p.low.ceilingDb;   // Ceiling enlazado con el techo de la normalizacion final
     AudioBuf out = renderShot(base, sp);
     auto pb = std::make_shared<PlayBuf>();
     pb->l = out.l; pb->r = out.r; pb->sr = out.sr;
@@ -635,7 +637,10 @@ void GravityProcessor::getStateInformation(juce::MemoryBlock& dest) {
     xml.setAttribute("hq", qualityMax.load());
     xml.setAttribute("orig", useOriginal.load());
     xml.setAttribute("clean", p.clean); xml.setAttribute("pan", p.pan); xml.setAttribute("attack", p.attack);
-    xml.setAttribute("fadeIn", p.fadeIn); xml.setAttribute("fadeOut", p.fadeOut); xml.setAttribute("tune", p.tune); xml.setAttribute("synth", p.synth);
+    xml.setAttribute("fadeIn", p.fadeIn); xml.setAttribute("fadeOut", p.fadeOut); xml.setAttribute("tune", p.tune); xml.setAttribute("synth", p.synth); xml.setAttribute("cents", p.cents);
+    xml.setAttribute("subFreq", p.low.subFreq); xml.setAttribute("subDecay", p.low.subDecayMs); xml.setAttribute("subMix", p.low.subMix); xml.setAttribute("wtPos", p.low.wtPos);
+    xml.setAttribute("phaseAuto", p.low.phaseAuto); xml.setAttribute("boostOn", p.low.boostOn); xml.setAttribute("boostGain", p.low.boostGainDb); xml.setAttribute("boostQ", p.low.boostQ);
+    xml.setAttribute("clip", p.low.clip); xml.setAttribute("ceil", p.low.ceilingDb); xml.setAttribute("drumMode", p.low.drumMode);
     xml.setAttribute("ai", useAi.load());
     for (auto& b : getEq()) {
         auto* x = xml.createNewChildElement("Band");
@@ -656,7 +661,13 @@ void GravityProcessor::setStateInformation(const void* data, int size) {
     p.clean = (float)xml->getDoubleAttribute("clean", 0); p.pan = (float)xml->getDoubleAttribute("pan", 0.5);
     p.attack = (float)xml->getDoubleAttribute("attack", 0); p.fadeIn = (float)xml->getDoubleAttribute("fadeIn", 0);
     p.fadeOut = (float)xml->getDoubleAttribute("fadeOut", 0.12);
-    p.tune = (float)xml->getDoubleAttribute("tune", 0.0); p.synth = (float)xml->getDoubleAttribute("synth", 0.0);
+    p.tune = (float)xml->getDoubleAttribute("tune", 0.0); p.synth = (float)xml->getDoubleAttribute("synth", 0.0); p.cents = (float)xml->getDoubleAttribute("cents", 0.0);
+    p.low.subFreq = (float)xml->getDoubleAttribute("subFreq", 48.0); p.low.subDecayMs = (float)xml->getDoubleAttribute("subDecay", 320.0);
+    p.low.subMix = (float)xml->getDoubleAttribute("subMix", 0.0); p.low.wtPos = (float)xml->getDoubleAttribute("wtPos", 0.0);
+    p.low.phaseAuto = xml->getBoolAttribute("phaseAuto", true); p.low.boostOn = xml->getBoolAttribute("boostOn", false);
+    p.low.boostGainDb = (float)xml->getDoubleAttribute("boostGain", 3.5); p.low.boostQ = (float)xml->getDoubleAttribute("boostQ", 1.2);
+    p.low.clip = (float)xml->getDoubleAttribute("clip", 0.0); p.low.ceilingDb = (float)xml->getDoubleAttribute("ceil", -0.3);
+    p.low.drumMode = xml->getBoolAttribute("drumMode", true);
     std::vector<EqBand> e;
     for (auto* x : xml->getChildWithTagNameIterator("Band"))
         if (e.size() < 8) e.push_back({x->getIntAttribute("t"), (float)x->getDoubleAttribute("f", 1000), (float)x->getDoubleAttribute("g"), (float)x->getDoubleAttribute("q", 1)});

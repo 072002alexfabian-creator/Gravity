@@ -94,3 +94,12 @@ La IA (separacion de la bateria) queda activada por defecto. Si `onnxruntime.dll
 
 ## Fase 14 — filtrado propio por sonido
 `renderShot` aplica `soundFilter` segun `ShotParams::soundType`: kick = pasa-bajos 500 Hz tras el clic inicial (6-30 ms) y pasa-altos 25 Hz; snare = pasa-altos 90 Hz; clap = pasa-altos 450 Hz; hi-hat = pasa-altos 3 kHz (todos de fase cero, 4o orden).
+
+## Fase 15 — fila LOW-END (Sub Layer, 40 Hz, Clipper, Pitch en cents)
+Ventana de 720 x 690 (diseno aprobado: tablero "PROPUESTA - modulos low-end"). Motor en `engine/lowend.cpp`, parametros en `GravityProcessor::Params::low` y `cents`, interfaz en `PluginEditor::paintLowEnd`.
+- **Sub Layer** (FREQ 30-120 Hz, DECAY 60-1500 ms hasta -60 dB, MIX, WT POS): seno que nace en el transitorio del golpe. WT POS lo morfea hacia armonicos impares (tanh); no es un wavetable de libreria. FASE AUTO prueba 8 fases iniciales y elige la de mayor correlacion con los graves del golpe (suma constructiva con cualquier polaridad) y resta del original, con un pasa-bajos de fase cero, la region sub-grave que cede al sub. El nivel del sub se calcula respecto al RMS grave del golpe. MIX = 0 lo apaga.
+- **40 Hz** (BOOST, GAIN 0-12 dB, Q 0.3-4): campana a 40 Hz de fase minima (sin pre-eco), igual que el EQ.
+- **Clipper** (CEIL -12-0 dB, CLIP, DRUMS): saturacion tanh con sobremuestreo x4; CEIL fija el pico final y se enlaza con la normalizacion. DRUMS empuja menos el ataque (primeros ~3 ms). CLIP = 0 lo apaga.
+- **PITCH** en cents (+-100) se suma a TUNE (semitonos).
+- Todo se calcula en el hilo de trabajo al renderizar el golpe; `processBlock` no cambia. Doble clic en un mando lo reinicia; clic en su valor permite escribirlo.
+- Pruebas: `tests/lowend_test.cpp` (suma constructiva del sub con ambas polaridades, +6 dB medidos a 40 Hz, pico exacto del clipper). La interfaz solo la comprueba el CI de GitHub.

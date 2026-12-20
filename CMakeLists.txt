@@ -8,7 +8,7 @@ option(GRAVITY_BUILD_TESTS  "Compilar el test del motor" ON)
 
 # ---- motor (C++ puro, sin JUCE) ----------------------------------------
 add_library(gravity_engine STATIC
-    engine/analysis.cpp engine/separate.cpp engine/extract.cpp engine/render.cpp engine/synth.cpp)
+    engine/analysis.cpp engine/separate.cpp engine/extract.cpp engine/render.cpp engine/synth.cpp engine/lowend.cpp)
 target_include_directories(gravity_engine PUBLIC engine)
 if(MSVC)
     target_compile_options(gravity_engine PRIVATE /O2 /fp:precise /W3 /utf-8)
@@ -19,6 +19,8 @@ endif()
 if(GRAVITY_BUILD_TESTS)
     add_executable(gravity_engine_test tests/engine_test.cpp)
     target_link_libraries(gravity_engine_test PRIVATE gravity_engine)
+    add_executable(gravity_lowend_test tests/lowend_test.cpp)
+    target_link_libraries(gravity_lowend_test PRIVATE gravity_engine)
 endif()
 
 # ---- plugin -------------------------------------------------------------
