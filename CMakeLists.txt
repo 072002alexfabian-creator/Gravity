@@ -96,6 +96,7 @@ if(GRAVITY_BUILD_PLUGIN)
     target_link_libraries(Gravity PRIVATE
         gravity_engine
         juce::juce_audio_utils
+        juce::juce_dsp
         juce::juce_audio_formats
         juce::juce_audio_processors
         juce::juce_gui_basics

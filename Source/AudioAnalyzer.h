@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_dsp/juce_dsp.h>
 #include <juce_core/juce_core.h>
 
 #include <array>
@@ -30,6 +31,10 @@ public:
     static juce::String cacheKey (const juce::File&, bool ai);
     static bool loadCache (const juce::String& key, std::array<gravity::Slot, 3>& out);
     static void saveCache (const juce::String& key, const std::array<gravity::Slot, 3>& slots);
+
+    // Tramos con mas bateria: flujo espectral con juce::dsp::FFT (orden 10, ventana Hann) sobre un downmix mono.
+    // El buffer estereo original no se toca (se usa para recortar y exportar).
+    static std::vector<std::pair<double, double>> chooseWindows (const gravity::AudioBuf& song, int count, double windowSec);
 
     static std::array<gravity::Slot, 3> pick (const std::vector<gravity::DrumHit>& hits);
 };

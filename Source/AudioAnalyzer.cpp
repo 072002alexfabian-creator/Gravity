@@ -84,6 +84,65 @@ std::array<Slot, 3> AudioAnalyzer::pick (const std::vector<DrumHit>& all)
     return fresh;
 }
 
+std::vector<std::pair<double, double>> AudioAnalyzer::chooseWindows (const AudioBuf& song, int count, double windowSec)
+{
+    const double total = song.seconds();
+    if (total <= windowSec * 1.25)
+        return { { 0.0, total } };
+
+    constexpr int order = 10, N = 1 << order, hop = N / 2, bins = N / 2;
+    const std::vector<float> mono = song.mono();                       // downmix solo para el analisis
+    juce::dsp::FFT fft (order);
+    juce::dsp::WindowingFunction<float> hann ((size_t) N, juce::dsp::WindowingFunction<float>::hann);
+    std::vector<float> data ((size_t) (2 * N)), prev ((size_t) bins, 0.0f);
+    const double fs = (double) song.sr;
+    const int lo0 = std::max (1, (int) std::floor (30.0 * N / fs)), lo1 = (int) std::ceil (150.0 * N / fs);
+    const int hi0 = (int) std::floor (2000.0 * N / fs), hi1 = std::min (bins - 1, (int) std::ceil (9000.0 * N / fs));
+
+    std::vector<float> fl, fh;
+    for (size_t pos = 0; pos + (size_t) N <= mono.size(); pos += (size_t) hop)
+    {
+        std::fill (data.begin(), data.end(), 0.0f);
+        std::copy (mono.begin() + (long) pos, mono.begin() + (long) pos + N, data.begin());
+        hann.multiplyWithWindowingTable (data.data(), (size_t) N);
+        fft.performFrequencyOnlyForwardTransform (data.data());
+        float a = 0, b = 0;
+        for (int k = lo0; k <= lo1; ++k) a += std::max (0.0f, data[(size_t) k] - prev[(size_t) k]);
+        for (int k = hi0; k <= hi1; ++k) b += std::max (0.0f, data[(size_t) k] - prev[(size_t) k]);
+        for (int k = 0; k < bins; ++k) prev[(size_t) k] = data[(size_t) k];
+        fl.push_back (a);
+        fh.push_back (b);
+    }
+    if (fl.empty()) return { { 0.0, total } };
+    auto mean = [] (const std::vector<float>& v) { double s = 0; for (float x : v) s += x; return (float) (s / (double) v.size()) + 1.0e-9f; };
+    const float ml = mean (fl), mh = mean (fh);
+    std::vector<double> sc (fl.size());
+    for (size_t i = 0; i < sc.size(); ++i) sc[i] = std::sqrt ((double) (fl[i] / ml) * (double) (fh[i] / mh));   // grave y agudo a la vez = bombo + caja
+
+    const double fps = fs / hop;
+    const int wf = (int) (windowSec * fps), step = std::max (1, (int) fps);
+    std::vector<std::pair<double, double>> out;
+    std::vector<char> used (sc.size(), 0);
+    for (int n = 0; n < count; ++n)
+    {
+        double best = -1; int bi = -1;
+        for (int s = 0; s + wf <= (int) sc.size(); s += step)
+        {
+            bool isFree = true;
+            for (int i = s; i < s + wf && isFree; i += 8) isFree = ! used[(size_t) i];
+            if (! isFree) continue;
+            double v = 0;
+            for (int i = s; i < s + wf; ++i) v += sc[(size_t) i];
+            if (v > best) { best = v; bi = s; }
+        }
+        if (bi < 0) break;
+        for (int i = bi; i < bi + wf; ++i) used[(size_t) i] = 1;
+        out.push_back ({ (double) bi / fps, windowSec });
+    }
+    std::sort (out.begin(), out.end());
+    return out;
+}
+
 static AudioBuf slice (const AudioBuf& song, double t0, double dur)
 {
     AudioBuf seg;
@@ -97,7 +156,7 @@ static AudioBuf slice (const AudioBuf& song, double t0, double dur)
 
 std::array<Slot, 3> AudioAnalyzer::fastPass (const AudioBuf& song, double seconds)
 {
-    const auto wins = chooseDrumWindows (song, 1, seconds);
+    const auto wins = chooseWindows (song, 1, seconds);
     std::vector<DrumHit> all;
     for (const auto& w : wins)
     {
@@ -116,7 +175,7 @@ bool AudioAnalyzer::refine (const AudioBuf& song, std::array<Slot, 3>& out, cons
         note = "ONNX Runtime no disponible en este build";
         return false;
     }
-    const auto wins = chooseDrumWindows (song, 3, 8.0);
+    const auto wins = chooseWindows (song, 3, 8.0);
     std::vector<DrumHit> all;
     for (size_t w = 0; w < wins.size(); ++w)
     {
